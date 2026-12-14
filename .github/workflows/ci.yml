@@ -1,0 +1,203 @@
+# 日常 CI：Go 检查 / 前端构建 / 镜像冒烟。
+#
+# 只做只读操作 —— 不构建发布产物、不推送镜像、不发版。
+# 参考 zfeed 的 ci.yml：后端 gofmt / vet / test，镜像能真起起来并在 main 上就红。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 不写这一段的话 GITHUB_TOKEN 会带上仓库默认权限（可能是读写）。
+# CI 只需要读代码。
+permissions:
+  contents: read
+
+# 同一个 ref 连续推几次时，前面那几次的结论已经没有意义，取消掉省 runner 时间。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: gofmt / vet / test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 装 Go（版本以 server/go.mod 的 go 指令为准）
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache: true
+          cache-dependency-path: server/go.sum
+
+      # gofmt 用「有输出就 fail」而不是 gofmt -d 打 diff：
+      # 失败信息里直接给出文件名，本地执行 gofmt -w <file> 即可修复。
+      - name: gofmt 必须干净
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::以下文件没经过 gofmt，本地跑 gofmt -w 修一下再推："
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+          echo "gofmt: 干净"
+
+      # main.go 用 //go:embed all:web/dist 把前端嵌进二进制，而 web/dist 不入库、
+      # 新鲜 clone 里没有这个目录 —— go vet / go test 会直接报
+      # 「pattern all:web/dist: no matching files found」。
+      # 这里只造一个占位文件让编译通过；真正的产物由 web job 和镜像构建负责，
+      # 不在 check job 里跑 npm（省掉一次重复构建）。
+      - name: 占位 web/dist（go:embed 要求目录非空）
+        run: |
+          mkdir -p web/dist
+          printf '<!doctype html><title>ci placeholder</title>\n' > web/dist/index.html
+
+      - name: go vet
+        run: go vet ./...
+
+      # -count=1 关掉测试结果缓存：CI 要的是「这次代码真的跑过了」，
+      # 不是「上次同样的包过了」。
+      - name: go test
+        run: go test ./... -count=1
+
+  web:
+    name: web build（Vditor 资源 + 类型检查 + vite build）
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 安装依赖
+        working-directory: web
+        run: npm ci
+
+      # build 脚本里已经串好：copy-vditor → vue-tsc --noEmit → vite build → sync-dist
+      - name: 构建前端
+        working-directory: web
+        run: npm run build
+
+      # 版本号散落在多个文件里（见 ai/skills/release.md），这里只钉住代码里的几处真源，
+      # 文档（README / docker-compose）属于定版时同步，不在 CI 断言范围内。
+      - name: 版本号一致性（api.go / package.json / package-lock.json / state.ts）
+        run: |
+          set -euo pipefail
+          api_v="$(sed -n 's/^const Version = "\(.*\)"$/\1/p' server/api/api.go)"
+          pkg_v="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' web/package.json | head -1)"
+          lock_top="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' web/package-lock.json | head -1)"
+          lock_pkg="$(sed -n 's/^      "version": "\(.*\)",$/\1/p' web/package-lock.json | head -1)"
+          state_v="$(sed -n "s/^  version: '\(.*\)',$/\1/p" web/src/state.ts)"
+          echo "api.go=$api_v package.json=$pkg_v lock=$lock_top/$lock_pkg state.ts=$state_v"
+          for pair in "package.json:$pkg_v" "package-lock.json(top):$lock_top" "package-lock.json(packages[\"\"]):$lock_pkg" "state.ts:$state_v"; do
+            name="${pair%%:*}"
+            val="${pair#*:}"
+            if [ -z "$api_v" ] || [ "$val" != "$api_v" ]; then
+              echo "::error::版本号不一致：server/api/api.go=[$api_v]，$name=[$val]"
+              exit 1
+            fi
+          done
+          echo "版本号一致：$api_v"
+
+  # 镜像能不能真跑起来，要在 main 上就红 —— 否则要等到打 tag、发版之后
+  # 才发现容器起不来。只构建单架构 amd64，不推送。
+  image-smoke:
+    name: image smoke（docker build + docker run + /api/health）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 构建镜像（单架构，不推送）
+        run: docker build -t zfook:smoke .
+
+      # 故意不挂 -v：用匿名卷，这正是用户直接 docker run 的场景。
+      - name: 起容器
+        run: |
+          set -euo pipefail
+          if ! docker run -d --name zfook-smoke -p 18080:8080 \
+            -e TZ=Asia/Shanghai -e ZFOOK_ADDR=:8080 -e ZFOOK_DATA=/data zfook:smoke; then
+            echo "::error::docker run 失败，容器没建起来（端口被占？镜像入口有问题？）"
+            exit 1
+          fi
+          docker inspect --format '启动后状态 {{.State.Status}}' zfook-smoke
+
+      - name: 等 /api/health
+        run: |
+          set -euo pipefail
+
+          esc_ann() {
+            local s="$1"
+            s="${s//'%'/'%25'}"
+            s="${s//$'\r'/}"
+            s="${s//$'\n'/'%0A'}"
+            printf '%s' "$s"
+          }
+
+          smoke_diag() {
+            local state logs msg
+            state="$(docker inspect \
+              --format '{{.State.Status}}/exit={{.State.ExitCode}}/oom={{.State.OOMKilled}}' \
+              zfook-smoke 2>&1 || echo '容器不存在')"
+            logs="$(docker logs --tail 40 zfook-smoke 2>&1 || true)"
+            logs="${logs:0:1200}"
+            msg="容器状态 $state | docker logs --tail 40 如下"
+            msg="$msg"$'\n'"$logs"
+            printf '::error::%s\n' "$(esc_ann "$msg")"
+          }
+
+          for i in 1 2 3 4 5; do
+            status="$(docker inspect --format '{{.State.Status}}' zfook-smoke 2>/dev/null || echo 'missing')"
+            case "$status" in
+              exited|dead|missing)
+                echo "容器第 ${i} 秒的状态就是 [$status]，不再等 /api/health"
+                smoke_diag
+                exit 1
+                ;;
+            esac
+            sleep 1
+          done
+
+          for i in $(seq 1 30); do
+            if body="$(curl -fsS --max-time 2 http://127.0.0.1:18080/api/health 2>/dev/null)"; then
+              echo "第 ${i} 秒 /api/health 返回 200：$body"
+              if ! printf '%s' "$body" | grep -q '"ok":true'; then
+                echo "::error::/api/health 响应不符合预期：$body"
+                smoke_diag
+                exit 1
+              fi
+              exit 0
+            fi
+            status="$(docker inspect --format '{{.State.Status}}' zfook-smoke 2>/dev/null || echo 'missing')"
+            case "$status" in
+              exited|dead|missing)
+                echo "/api/health 未就绪，容器第 ${i} 秒变成 [$status]"
+                smoke_diag
+                exit 1
+                ;;
+            esac
+            sleep 1
+          done
+
+          echo "30 秒内 /api/health 没起来"
+          smoke_diag
+          exit 1
+
+      - name: 收尾（打印诊断后清理，无论成败）
+        if: always()
+        run: |
+          docker inspect --format '容器状态 {{.State.Status}}/exit={{.State.ExitCode}}' zfook-smoke 2>/dev/null || true
+          docker rm -f zfook-smoke >/dev/null 2>&1 || true

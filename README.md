@@ -1,0 +1,87 @@
+# zfook · 泽波笔记
+
+**简体中文** | [English](README.en.md)
+
+**把复杂笔记，降维成一页纸。**
+
+单用户 · 纯 Markdown 落盘 · 极简速记 · Docker 自托管
+
+## 这是什么
+
+一个只给自己用的笔记工具。没有数据库里的黑盒，没有会员体系，没有云同步绑架 ——
+你写的每一篇笔记就是一个 `.md` 文件，躺在你挂载的目录里，随时能 `git` 版本化，
+也能直接用 Obsidian 或 VSCode 打开。
+
+## 名字
+
+- **泽波笔记**（zé bō bǐ jì）—— 中文名不变。`z` 落「泽」，`foil` 落「波」，读音能互相喊出来；
+  「泽」取浸润、润色的意思 —— 复杂的先被润开，再被压薄。
+- **zfook** —— 把 `zfoilbook` 压成五个字母：`z` + `f`（foil）+ `ook`（book）。品牌与代码标识统一用 `zfook`（module、镜像、CLI、环境变量）。
+
+## 特性（v0.1.1）
+
+- [x] 打开即写，每 5 分钟自动保存（可配 1/5/10/30），离开 / 切后台 / `Ctrl+S` 即存
+- [x] **第一行就是标题**，没有单独的标题输入框（标题 = 正文首个非空行剥掉 Markdown 标记）
+- [x] 左侧分级目录树，路径即磁盘目录
+- [x] 空笔记不落盘（切走即丢）
+- [x] 删除进回收站，保留 30 天可恢复
+- [x] `#标签` 自动解析与筛选
+- [x] 全文搜索（Ctrl/Cmd + K）
+- [x] 粘贴图片自动落 `attachments/`
+- [x] 深色 / 浅色主题
+- [x] 单容器，一条 docker 命令起来
+
+## 快速开始
+
+```bash
+docker run -d --name zfook -p 8080:8080 \
+  -v /path/to/notes:/data \
+  -e TZ=Asia/Shanghai \
+  zfook:0.1.1
+```
+
+浏览器打开 http://localhost:8080 。
+
+> ⚠️ **没有登录页，默认谁都能访问。** 只在自己内网 / 本机跑没问题；
+> 要暴露到公网，必须先在反代上加 Basic Auth（Caddy `basicauth` / Nginx `auth_basic`），
+> 否则等于把笔记目录公开。
+
+## 本地开发
+
+```bash
+# 后端（Go module 在 server/）
+cd server && go run .          # 默认 :8080，数据目录 ./data
+
+# 前端（另开终端；Vite 代理 /api、/attachments 到 :8080）
+cd web && npm install && npm run dev
+```
+
+构建：`cd web && npm run build`（会把产物同步到 `server/web/dist` 供 `go:embed`）。
+
+> 新鲜 clone 里没有 `server/web/dist`，此时 `go vet` / `go test` 会报
+> `pattern all:web/dist: no matching files found`。先跑一次前端构建即可（CI 里用占位文件绕过）。
+
+端到端验收：先起一个指向临时数据目录的服务，再 `cd web && npm run test:e2e`（见 `web/tests/e2e.cjs` 头部说明）。
+
+## 数据目录
+
+```
+/data
+├── inbox/          速记默认落这里
+├── notes/          正式区，可任意建分级目录
+├── attachments/    图片
+├── .trash/         回收站，30 天后自动清
+└── .index.db       FTS5 索引，可删可重建
+```
+
+## 状态
+
+**v0.1.1 已实现**：Go 后端（`server/`，SQLite FTS5 索引）+ Vue3 / Vditor IR 前端（`web/`）+
+多阶段 `Dockerfile` / `docker-compose.yml`。
+
+> 编辑器回写会经 Lute 规范化（连续空行折叠、表格重排、末尾补换行、尾空格硬换行会丢），
+> 需要分段请空一行。笔记是纯 Markdown，`.md` 文件是唯一真相源。
+
+## License
+
+[Apache License 2.0](LICENSE)

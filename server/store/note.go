@@ -1,0 +1,110 @@
+package store
+
+import (
+	"regexp"
+	"strings"
+	"time"
+)
+
+// NoteMeta 是列表 / 目录树里用的轻量信息（不含正文）。
+type NoteMeta struct {
+	ID        string     `json:"id"`
+	Title     string     `json:"title"`
+	Tags      []string   `json:"tags"`
+	Created   time.Time  `json:"created"`
+	Updated   time.Time  `json:"updated"`
+	DeletedAt *time.Time `json:"deletedAt,omitempty"`
+	Words     int        `json:"words"`
+}
+
+// Note 是单篇笔记的完整内容。Content 不含 front matter。
+type Note struct {
+	ID        string     `json:"id"`
+	Content   string     `json:"content"`
+	Tags      []string   `json:"tags"`
+	Created   time.Time  `json:"created"`
+	Updated   time.Time  `json:"updated"`
+	DeletedAt *time.Time `json:"deletedAt,omitempty"`
+}
+
+// Meta 从笔记派生列表展示所需字段。
+func (n *Note) Meta() NoteMeta {
+	return NoteMeta{
+		ID:        n.ID,
+		Title:     TitleOf(n.Content),
+		Tags:      n.Tags,
+		Created:   n.Created,
+		Updated:   n.Updated,
+		DeletedAt: n.DeletedAt,
+		Words:     Words(n.Content),
+	}
+}
+
+var (
+	reHeadMark  = regexp.MustCompile(`^#{1,6}\s+`)
+	reQuoteMark = regexp.MustCompile(`^>\s?`)
+	reListMark  = regexp.MustCompile(`^([-*+]|\d+\.)\s+`)
+	reLink      = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	reBold      = regexp.MustCompile(`\*\*([^*]*)\*\*`)
+	reItalic    = regexp.MustCompile(`\*([^*]*)\*`)
+	reStrike    = regexp.MustCompile(`~~([^~]*)~~`)
+	reCode      = regexp.MustCompile("`([^`]*)`")
+	reTagInline = regexp.MustCompile(`(?:^|[\s(（>：:])#([\p{L}\p{N}_\-]+)`)
+	reWord      = regexp.MustCompile(`\s+`)
+)
+
+// TitleOf 取正文第一个非空行，剥掉 Markdown 标记后的纯文本。
+func TitleOf(content string) string {
+	var first string
+	for _, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			first = t
+			break
+		}
+	}
+	if first == "" {
+		return "无标题"
+	}
+	p := first
+	p = reHeadMark.ReplaceAllString(p, "")
+	p = reQuoteMark.ReplaceAllString(p, "")
+	p = reListMark.ReplaceAllString(p, "")
+	p = reLink.ReplaceAllString(p, "$1")
+	p = reBold.ReplaceAllString(p, "$1")
+	p = reItalic.ReplaceAllString(p, "$1")
+	p = reStrike.ReplaceAllString(p, "$1")
+	p = reCode.ReplaceAllString(p, "$1")
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "无标题"
+	}
+	return p
+}
+
+// Words 统计正文字数（去掉空白后的字符数）。
+func Words(content string) int {
+	return len([]rune(reWord.ReplaceAllString(content, "")))
+}
+
+// ExtractTags 从正文里提取 #标签，与 front matter 里的标签取并集去重。
+func ExtractTags(content string, fmTags []string) []string {
+	out := make([]string, 0, len(fmTags)+2)
+	seen := map[string]bool{}
+	add := func(t string) {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			return
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	for _, t := range fmTags {
+		add(t)
+	}
+	for _, m := range reTagInline.FindAllStringSubmatch(content, -1) {
+		if len(m) > 1 {
+			add(m[1])
+		}
+	}
+	return out
+}

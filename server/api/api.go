@@ -1,0 +1,490 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/tt22yui/zfook/store"
+)
+
+const Version = "0.1.1"
+
+// New 组装全部 /api 路由、附件静态服务与前端 SPA 兜底。
+func New(s *store.Store, dist fs.FS) http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+
+	h := &handler{s: s}
+
+	r.Route("/api", func(r chi.Router) {
+		r.Get("/health", h.health)
+		r.Get("/tree", h.tree)
+		r.Get("/notes", h.listNotes)
+		r.Post("/notes", h.createNote)
+		r.Post("/notes/move", h.moveNote)
+		r.Get("/notes/*", h.getNote)
+		r.Put("/notes/*", h.updateNote)
+		r.Delete("/notes/*", h.deleteNote)
+		r.Post("/dirs", h.createDir)
+		r.Put("/dirs/*", h.renameDir)
+		r.Get("/trash", h.listTrash)
+		r.Post("/trash/restore", h.restoreTrash)
+		r.Delete("/trash/*", h.destroyTrash)
+		r.Get("/search", h.search)
+		r.Get("/tags", h.tags)
+		r.Get("/ui", h.getUI)
+		r.Put("/ui", h.putUI)
+		r.Post("/upload", h.upload)
+		r.Post("/reindex", h.reindex)
+		r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+			writeErr(w, http.StatusNotFound, "not_found", "接口不存在")
+		})
+	})
+
+	// 附件：只服务图片，禁止目录穿越
+	r.Get("/attachments/*", func(w http.ResponseWriter, r *http.Request) {
+		name, err := url.PathUnescape(chi.URLParam(r, "*"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		name = strings.TrimPrefix(name, "/")
+		if name == "" || strings.Contains(name, "..") || !store.IsImageName(name) {
+			http.NotFound(w, r)
+			return
+		}
+		p := filepath.Join(s.AttachmentsRoot(), filepath.FromSlash(name))
+		if _, err := os.Stat(p); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFile(w, r, p)
+	})
+
+	// 前端静态资源 + SPA 兜底
+	fileServer := http.FileServerFS(dist)
+	spa := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
+			writeErr(w, http.StatusNotFound, "not_found", "接口不存在")
+			return
+		}
+		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if clean != "" && clean != "." {
+			if f, err := dist.Open(clean); err == nil {
+				if st, err := f.Stat(); err == nil && !st.IsDir() {
+					if ct := mime.TypeByExtension(path.Ext(clean)); ct != "" {
+						w.Header().Set("Content-Type", ct)
+					}
+					f.Close()
+					fileServer.ServeHTTP(w, r)
+					return
+				}
+				f.Close()
+			}
+		}
+		// fallback 到 index.html
+		idx, err := fs.ReadFile(dist, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(idx)
+	}
+	r.NotFound(spa)
+	r.Get("/*", spa)
+
+	return r
+}
+
+type handler struct {
+	s *store.Store
+}
+
+/* ---------------- helpers ---------------- */
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{
+		"error": map[string]string{"code": code, "message": msg},
+	})
+}
+
+func storeErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrInvalidID):
+		writeErr(w, http.StatusBadRequest, "invalid_id", "笔记 id 不合法")
+	case errors.Is(err, store.ErrInvalidDir):
+		writeErr(w, http.StatusBadRequest, "invalid_dir", "目录不合法")
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not_found", "笔记不存在")
+	case errors.Is(err, store.ErrEmptyNote):
+		writeErr(w, http.StatusBadRequest, "empty_note", "空笔记不会保存")
+	case errors.Is(err, store.ErrConflict):
+		writeErr(w, http.StatusConflict, "conflict", "目标已存在")
+	case errors.Is(err, store.ErrUnsupportedUpload):
+		writeErr(w, http.StatusBadRequest, "unsupported_file", "只支持 png / jpg / gif / webp 图片")
+	case errors.Is(err, store.ErrEmptyUpload):
+		writeErr(w, http.StatusBadRequest, "empty_file", "文件为空")
+	default:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	}
+}
+
+func readJSON(r *http.Request, maxBytes int64, dst any) error {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(body)) > maxBytes {
+		return fmt.Errorf("body too large")
+	}
+	if len(strings.TrimSpace(string(body))) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		return fmt.Errorf("invalid json: %w", err)
+	}
+	return nil
+}
+
+func wildcardID(r *http.Request) string {
+	v := chi.URLParam(r, "*")
+	if dec, err := url.PathUnescape(v); err == nil {
+		v = dec
+	}
+	return strings.TrimPrefix(v, "/")
+}
+
+/* ---------------- handlers ---------------- */
+
+func (h *handler) health(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "zfook", "version": Version})
+}
+
+func (h *handler) tree(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	roots := h.s.BuildTree(q.Get("tag"), q.Get("q"))
+	writeJSON(w, http.StatusOK, map[string]any{"roots": roots})
+}
+
+func (h *handler) listNotes(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	dir := strings.Trim(strings.ReplaceAll(q.Get("dir"), "\\", "/"), "/")
+	tag := strings.TrimPrefix(strings.TrimSpace(q.Get("tag")), "#")
+	limit := 50
+	if v, err := strconv.Atoi(q.Get("limit")); err == nil && v > 0 && v <= 500 {
+		limit = v
+	}
+	offset := 0
+	if v, err := strconv.Atoi(q.Get("cursor")); err == nil && v > 0 {
+		offset = v
+	}
+	all := h.s.AllNoteMeta()
+	filtered := make([]store.NoteMeta, 0, len(all))
+	for _, m := range all {
+		if dir != "" && m.ID != dir && !strings.HasPrefix(m.ID, dir+"/") {
+			continue
+		}
+		if tag != "" {
+			ok := false
+			for _, t := range m.Tags {
+				if t == tag {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+		}
+		filtered = append(filtered, m)
+	}
+	end := offset + limit
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	if offset > len(filtered) {
+		offset = len(filtered)
+	}
+	next := ""
+	if end < len(filtered) {
+		next = strconv.Itoa(end)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": filtered[offset:end], "nextCursor": next})
+}
+
+type createReq struct {
+	Dir     string   `json:"dir"`
+	Content string   `json:"content"`
+	Tags    []string `json:"tags"`
+}
+
+func (h *handler) createNote(w http.ResponseWriter, r *http.Request) {
+	var req createReq
+	if err := readJSON(r, 8<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	n, err := h.s.CreateNote(req.Dir, req.Content, req.Tags)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, n)
+}
+
+func (h *handler) getNote(w http.ResponseWriter, r *http.Request) {
+	n, err := h.s.ReadNote(wildcardID(r))
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
+}
+
+type updateReq struct {
+	Content string    `json:"content"`
+	Tags    *[]string `json:"tags"`
+}
+
+func (h *handler) updateNote(w http.ResponseWriter, r *http.Request) {
+	var req updateReq
+	if err := readJSON(r, 8<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	var tags []string
+	if req.Tags != nil {
+		tags = *req.Tags
+	} else {
+		tags = nil // 保留原标签
+	}
+	n, err := h.s.UpdateNote(wildcardID(r), req.Content, tags)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
+}
+
+func (h *handler) deleteNote(w http.ResponseWriter, r *http.Request) {
+	n, err := h.s.DeleteNote(wildcardID(r))
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": n.Meta()})
+}
+
+func (h *handler) moveNote(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID  string `json:"id"`
+		Dir string `json:"dir"`
+	}
+	if err := readJSON(r, 1<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	n, err := h.s.MoveNote(req.ID, req.Dir)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
+}
+
+func (h *handler) createDir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := readJSON(r, 1<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	clean, err := h.s.CreateDir(req.Path)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"path": clean})
+}
+
+func (h *handler) renameDir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		To string `json:"to"`
+	}
+	if err := readJSON(r, 1<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	to, err := h.s.RenameDir(wildcardID(r), req.To)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": to})
+}
+
+type trashItem struct {
+	store.NoteMeta
+	DaysLeft int `json:"daysLeft"`
+}
+
+func (h *handler) listTrash(w http.ResponseWriter, r *http.Request) {
+	items, err := h.s.ListTrash()
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	out := make([]trashItem, 0, len(items))
+	for _, m := range items {
+		out = append(out, trashItem{NoteMeta: m, DaysLeft: store.DaysLeft(m.DeletedAt)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (h *handler) restoreTrash(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := readJSON(r, 1<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	n, err := h.s.RestoreTrash(req.ID)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
+}
+
+func (h *handler) destroyTrash(w http.ResponseWriter, r *http.Request) {
+	if err := h.s.DestroyTrash(wildcardID(r)); err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *handler) search(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	limit := 20
+	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v <= 50 {
+		limit = v
+	}
+	items, err := h.s.Search(q, limit)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *handler) tags(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"items": h.s.Tags()})
+}
+
+func (h *handler) getUI(w http.ResponseWriter, r *http.Request) {
+	b, err := h.s.ReadUI()
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
+}
+
+func (h *handler) putUI(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	var probe map[string]any
+	if err := json.Unmarshal(body, &probe); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", "invalid json")
+		return
+	}
+	compact, _ := json.Marshal(probe)
+	if err := h.s.WriteUI(compact); err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *handler) upload(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 25<<20)
+	if err := r.ParseMultipartForm(25 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", "需要 multipart 上传")
+		return
+	}
+	var name string
+	var data []byte
+	if f, hdr, err := r.FormFile("file"); err == nil {
+		defer f.Close()
+		name = hdr.Filename
+		data, _ = io.ReadAll(f)
+	} else if r.MultipartForm != nil {
+		// 退而求其次：取第一个上传文件
+	outer:
+		for _, fhs := range r.MultipartForm.File {
+			for _, fh := range fhs {
+				name = fh.Filename
+				file, err := fh.Open()
+				if err != nil {
+					continue
+				}
+				data, _ = io.ReadAll(file)
+				file.Close()
+				break outer
+			}
+		}
+	}
+	url, err := h.s.SaveUpload(name, data)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	// 同时兼容 Vditor 默认上传响应格式与简单的 {url}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"url":  url,
+		"code": 0,
+		"msg":  "",
+		"data": map[string]any{
+			"errFiles": []string{},
+			"succMap":  map[string]string{name: url},
+		},
+	})
+}
+
+func (h *handler) reindex(w http.ResponseWriter, r *http.Request) {
+	if err := h.s.Reindex(); err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

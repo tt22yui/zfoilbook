@@ -1,0 +1,21 @@
+# 工具与本地数据
+.workbuddy/
+data/
+
+# 非业务文件（AI 协作与设计过程资料，仅本地保留，不入库）
+AGENTS.md
+ai/
+prototype/
+
+# 依赖与构建产物
+node_modules/
+web/dist/
+web/public/vditor/
+server/web/dist/
+zfook
+
+# 杂项
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

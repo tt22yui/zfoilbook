@@ -1,0 +1,375 @@
+# 发版流水线：打 v*.*.* tag → 构建 linux/amd64 + linux/arm64 镜像 → 推 GHCR
+# → 按架构各导一份 `docker load` 可用的 tar.gz → 在 runner 上真起容器验 /api/health 与版本号
+# → 建 Release 并把两个 tar.gz 挂上去。
+#
+# 参考 zfeed 的 release.yml（去掉了阿里云 ACR：zfook 只推 GHCR）。
+#
+# 为什么 tar 要「按架构各构建一次」：
+#   docker buildx 多平台构建出来的产物是 manifest list，`--output type=docker`
+#   （docker exporter）导不了 manifest list，会直接报错。所以推镜像走一次多平台
+#   构建，出包时再用单平台各跑一次同样的构建 —— 层缓存在 gha 里，第二次基本是
+#   秒级命中，不会真的重编两遍。
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  # 手动补发：tag 已经打好了，但 Release / 镜像上一次没发成功时用。
+  # 它不改代码、不重新打 tag，只是拿已有 tag 重跑整条流水线（附件 --clobber 覆盖）。
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已存在的 tag（形如 v1.2.3）'
+        required: true
+        type: string
+
+permissions:
+  contents: write   # 建 Release、传附件
+  packages: write   # 推 GHCR
+
+# 发版绝对不能并发：两个 run 同时 `gh release upload --clobber` 会互相盖掉对方的附件。
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  PLATFORMS: linux/amd64,linux/arm64
+
+jobs:
+  release:
+    name: 构建 / 推送 / 出包 / 闸门 / 发布
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      # 先把 tag 规范化成几个值，后面所有步骤都只引用 steps.vars.outputs.*，
+      # 免得 tag 里的字符在别处拼出奇怪的东西。
+      - name: 解析 tag 与版本号
+        id: vars
+        env:
+          # tag push 走 ref_name（v1.2.3）；手动补发走输入的 tag
+          RAW_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="$RAW_TAG"
+          # 严格三段式：metadata-action 的 type=semver 和 docker tag 都依赖这个格式
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag 必须形如 vMAJOR.MINOR.PATCH，收到 [$tag]"
+            exit 1
+          fi
+          version="${tag#v}"                                  # 1.2.3（去掉前导 v）
+          major_minor="$(printf '%s' "$version" | cut -d. -f1,2)"  # 1.2
+          # GHCR 只接受全小写仓库名，owner 里的大写会让 push 直接 403。
+          # ${VAR,,} 是 bash 4 的小写展开，runner 上是 bash 5，够用。
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "major_minor=$major_minor"
+            echo "image=$image"
+          } >> "$GITHUB_OUTPUT"
+          echo "tag=$tag version=$version major_minor=$major_minor image=$image"
+
+      # fetch-depth: 0 —— Release notes 由 gh 自动生成，需要完整历史与 tag 列表。
+      # ref：手动补发时工作区默认停在 main，必须切到目标 tag，否则打出来的镜像不是那个版本。
+      - name: 取代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      # zfook 没有 VERSION 文件：版本真源是 server/api/api.go 的 const Version
+      # （/api/health 与关于页都取它），web/package.json 必须同步。
+      # tag 与它们不一致时直接拒绝构建 —— 否则会出现「tag 说 v0.2.0、二进制和镜像里
+      # 却是 0.1.0」的静默错版，而且发出去的产物事后无法凭 tag 判断装的是哪版代码。
+      - name: 校验 tag 与代码里的版本号一致
+        env:
+          VERSION: ${{ steps.vars.outputs.version }}
+        run: |
+          set -euo pipefail
+          api_v="$(sed -n 's/^const Version = "\(.*\)"$/\1/p' server/api/api.go)"
+          pkg_v="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' web/package.json | head -1)"
+          if [ -z "$api_v" ]; then
+            echo "::error::读不到 server/api/api.go 里的 const Version，版本真源不存在，拒绝构建"
+            exit 1
+          fi
+          if [ "$api_v" != "$VERSION" ]; then
+            echo "::error::tag 是 v$VERSION，但 server/api/api.go 的 Version 是 [$api_v]。改版本号提交后重打 tag 再发。"
+            exit 1
+          fi
+          if [ "$pkg_v" != "$VERSION" ]; then
+            echo "::error::tag 是 v$VERSION，但 web/package.json 的 version 是 [$pkg_v]。"
+            exit 1
+          fi
+          echo "版本号与 tag 一致：$api_v"
+
+      - name: 装 QEMU（binfmt，支持跨架构）
+        uses: docker/setup-qemu-action@v3
+
+      - name: 装 buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成镜像标签
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.vars.outputs.image }}
+          # 前两条：tag push 时从 git ref 解析 semver。
+          # 手动补发时 ref 不是 tag，semver 解析不出东西，所以用后两条 raw 兜底
+          # （enable 只在 workflow_dispatch 下为 true，tag push 时不会重复打标签）。
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ steps.vars.outputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=${{ steps.vars.outputs.major_minor }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=zfook
+            org.opencontainers.image.description=泽波笔记 · 纯 Markdown 落盘的极简自托管笔记
+            org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+
+      # 一份源码编两个架构，产物是 manifest list，直接进 registry。
+      # provenance/sbom 必须关：新版 BuildKit 默认附一张 attestation manifest，
+      # docker exporter 导不了，部分 registry 也会拒收。
+      - name: 构建并推送多平台镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          sbom: false
+          build-args: |
+            VERSION=${{ steps.vars.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # 分架构导 tar.gz。单平台 + type=docker 才能导出镜像包；
+      # --provenance=false 是必须的：开着 provenance 时产物带 attestation，
+      # 又变成 manifest list，docker exporter 立刻报错。
+      - name: 按架构导出 docker load 用的 tar.gz
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          VERSION: ${{ steps.vars.outputs.version }}
+          IMAGE: ${{ steps.vars.outputs.image }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            echo "::group::linux/$arch"
+            docker buildx build \
+              --platform "linux/$arch" \
+              --build-arg "VERSION=$VERSION" \
+              --tag "$IMAGE:$TAG" \
+              --output "type=docker,dest=/tmp/zfook-$TAG-linux-$arch.tar" \
+              --provenance=false \
+              --cache-from type=gha \
+              .
+            gzip -9 "/tmp/zfook-$TAG-linux-$arch.tar"
+            echo "::endgroup::"
+          done
+          ls -lh /tmp/zfook-"$TAG"-linux-*.tar.gz
+
+      # 闸门：不只是「构建成功」，而是「这个包在真机上真的能起来、版本号也对」。
+      - name: 闸门：docker load 后真起容器验 /api/health 与版本号
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          VERSION: ${{ steps.vars.outputs.version }}
+          IMAGE: ${{ steps.vars.outputs.image }}
+        run: |
+          set -euo pipefail
+
+          # ---- 失败诊断：原因必须进 annotation（job 日志可能要更高权限才看得到）----
+          esc_ann() {
+            local s="$1"
+            s="${s//'%'/'%25'}"
+            s="${s//$'\r'/}"
+            s="${s//$'\n'/'%0A'}"
+            printf '%s' "$s"
+          }
+
+          gate_diag() {
+            local state logs msg
+            state="$(docker inspect \
+              --format '{{.State.Status}}/exit={{.State.ExitCode}}/oom={{.State.OOMKilled}}' \
+              zfook-gate 2>&1 || echo '容器不存在')"
+            logs="$(docker logs --tail 40 zfook-gate 2>&1 || true)"
+            logs="${logs:0:1200}"
+            msg="容器状态 $state | docker logs --tail 40 如下"
+            msg="$msg"$'\n'"$logs"
+            printf '::error::%s\n' "$(esc_ann "$msg")"
+          }
+
+          echo "::group::docker load"
+          gunzip -c "/tmp/zfook-$TAG-linux-amd64.tar.gz" | docker load
+          docker image inspect "$IMAGE:$TAG" --format '{{.Id}}'
+          echo "::endgroup::"
+
+          docker rm -f zfook-gate >/dev/null 2>&1 || true
+          if ! docker run -d --name zfook-gate -p 18080:8080 "$IMAGE:$TAG" >/dev/null; then
+            echo "docker run 失败，容器没建起来"
+            gate_diag
+            docker rm -f zfook-gate >/dev/null 2>&1 || true
+            exit 1
+          fi
+
+          # 快速失败：容器秒退是最常见的坏法。
+          for i in 1 2 3 4 5; do
+            status="$(docker inspect --format '{{.State.Status}}' zfook-gate 2>/dev/null || echo 'missing')"
+            case "$status" in
+              exited|dead|missing)
+                echo "容器第 ${i} 秒的状态就是 [$status]，不再等 /api/health"
+                gate_diag
+                docker rm -f zfook-gate >/dev/null 2>&1 || true
+                exit 1
+                ;;
+            esac
+            sleep 1
+          done
+
+          body=""
+          ok=0
+          for i in $(seq 1 30); do
+            if body="$(curl -fsS --max-time 2 http://127.0.0.1:18080/api/health 2>/dev/null)"; then
+              echo "第 ${i} 秒 /api/health 返回 200：$body"
+              ok=1
+              break
+            fi
+            status="$(docker inspect --format '{{.State.Status}}' zfook-gate 2>/dev/null || echo 'missing')"
+            case "$status" in
+              exited|dead|missing)
+                echo "/api/health 未就绪，容器第 ${i} 秒变成 [$status]"
+                gate_diag
+                docker rm -f zfook-gate >/dev/null 2>&1 || true
+                exit 1
+                ;;
+            esac
+            sleep 1
+          done
+
+          if [ "$ok" -ne 1 ]; then
+            echo "30 秒内 /api/health 没起来"
+            gate_diag
+            docker rm -f zfook-gate >/dev/null 2>&1 || true
+            exit 1
+          fi
+
+          # /api/health 只证明进程活着，再确认运行中的二进制版本号 == tag，
+          # 免得「tag 打错了但流水线全绿」。
+          if ! printf '%s' "$body" | grep -q "\"version\":\"$VERSION\""; then
+            echo "::error::/api/health 返回的版本号不对，期望 $VERSION，实际：$body"
+            docker rm -f zfook-gate >/dev/null 2>&1 || true
+            exit 1
+          fi
+          echo "运行中的版本号正确：$VERSION"
+
+          # 镜像元数据也要带版本（Dockerfile LABEL，来源与二进制里的 const 不同）。
+          label_version="$(docker image inspect "$IMAGE:$TAG" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')"
+          if [ "$label_version" != "$VERSION" ]; then
+            echo "::error::镜像 LABEL org.opencontainers.image.version 是 [$label_version]，期望 [$VERSION]"
+            docker rm -f zfook-gate >/dev/null 2>&1 || true
+            exit 1
+          fi
+          echo "镜像 LABEL 版本正确：$label_version"
+
+          docker rm -f zfook-gate >/dev/null 2>&1 || true
+
+          # 镜像体积目标 < 60MB（AGENTS.md 铁律 5，D16 放宽）。只告警不 fail ——
+          # 体积受依赖变化影响，不该挡住功能发版。
+          size="$(docker image inspect "$IMAGE:$TAG" --format '{{.Size}}')"
+          mb="$(awk -v s="$size" 'BEGIN { printf "%.1f", s / 1048576 }')"
+          echo "镜像大小：${mb}MB（目标 < 60MB）"
+          if awk -v s="$size" 'BEGIN { exit !(s > 60 * 1048576) }'; then
+            echo "::warning::镜像 ${mb}MB 超过 60MB 目标（不阻塞发布，但值得看一眼）"
+          fi
+
+          # arm64 在 amd64 runner 上跑不起来，但可以 load 进来验「它真的是 arm64」——
+          # --platform 写错时两个包会是同一架构，那种错误靠 build 成功发现不了。
+          echo "::group::校验 arm64 包内容"
+          gunzip -c "/tmp/zfook-$TAG-linux-arm64.tar.gz" | docker load
+          arch="$(docker image inspect "$IMAGE:$TAG" --format '{{.Architecture}}')"
+          if [ "$arch" != "arm64" ]; then
+            echo "::error::arm64 包里装的镜像架构是 [$arch]，不是 arm64"
+            exit 1
+          fi
+          echo "arm64 包架构字段正确：$arch"
+          echo "::endgroup::"
+
+      # Release 正文 = 固定说明 + gh 自动生成的 changelog。
+      # 固定说明放最前面，是因为「附件是镜像包不是 rootfs」这件事只有写在第一屏才会有人看。
+      - name: 建 Release（或补发）并挂上两个 tar.gz
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          IMAGE: ${{ steps.vars.outputs.image }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          notes=/tmp/release-notes.md
+          cat > "$notes" <<'EOF'
+          ## 附件是镜像包，给 `docker load` 用
+
+          下面两个 `.tar.gz` 里装的是**完整镜像**（含 ENTRYPOINT、EXPOSE、环境变量）。
+          `docker load` 进来就能直接跑：
+
+          ```bash
+          docker load -i zfook-vX.Y.Z-linux-amd64.tar.gz
+          docker run -d --name zfook -p 8080:8080 -v /path/to/notes:/data ghcr.io/OWNER/REPO:vX.Y.Z
+          ```
+
+          第二行里的镜像名必须带仓库地址：导包时 `--tag` 给的是 `ghcr.io/...:$TAG`，
+          包内 RepoTags 就是这个全名，写裸的 `zfook:vX.Y.Z` 会去 Docker Hub 找、直接失败。
+
+          它们**不是** `docker import` 用的 rootfs 压缩包。`docker import` 出来是一层空白
+          文件系统，没有入口、没有环境变量，跑不起来 —— 需要 rootfs 请直接用
+          GHCR 上同 tag 的镜像，别拿这两个包去 import。
+
+          | 文件 | 架构 | 用途 |
+          | --- | --- | --- |
+          | `zfook-vX.Y.Z-linux-amd64.tar.gz` | x86_64 | 群晖 / 威联通 / 普通 PC / 云主机 |
+          | `zfook-vX.Y.Z-linux-arm64.tar.gz` | aarch64 | 树莓派 4/5、Apple Silicon、ARM 小主机 |
+
+          不想手动传包的话，直接拉镜像更省事：
+          `docker pull ghcr.io/OWNER/REPO:vX.Y.Z`（同样有 `latest` 与 `0.1` 这类短标签）
+          EOF
+
+          # 正文里的 vX.Y.Z / OWNER/REPO 是占位符（heredoc 用了引号，不展开变量），
+          # 这里换成这次的真实值，让命令能被直接复制粘贴。
+          sed -i "s|vX\.Y\.Z|$TAG|g; s|ghcr\.io/OWNER/REPO|$IMAGE|g" "$notes"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，只补传附件"
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" --jq .body > /tmp/auto-notes.md
+            printf '\n---\n\n' >> "$notes"
+            cat /tmp/auto-notes.md >> "$notes"
+            gh release create "$TAG" --title "$TAG" --notes-file "$notes"
+          fi
+
+          gh release upload "$TAG" \
+            "/tmp/zfook-$TAG-linux-amd64.tar.gz" \
+            "/tmp/zfook-$TAG-linux-arm64.tar.gz" \
+            --clobber
+
+      - name: 写任务摘要
+        if: always()
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "### zfook $TAG"
+            echo
+            echo "推送的镜像标签："
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,576 @@
+import { reactive } from 'vue'
+import { api } from './api'
+import type { Note, Prefs, TagCount, TrashItem, TreeNode } from './types'
+import { dirOf, hhmm } from './lib/utils'
+
+export interface EditorApi {
+  getValue(): string
+  setValue(v: string): void
+  focus(): void
+  runAction(kind: string): void
+  setTheme(theme: 'dark' | 'light'): void
+}
+
+const DEFAULT_PREFS: Prefs = {
+  theme: 'dark',
+  autosaveMin: 5,
+  collapsed: {},
+  selected: null,
+  dir: 'inbox',
+  tag: null,
+}
+
+export const state = reactive({
+  ready: false,
+  roots: [] as TreeNode[],
+  tags: [] as TagCount[],
+  trash: [] as TrashItem[],
+  prefs: { ...DEFAULT_PREFS } as Prefs,
+  view: 'editor' as 'editor' | 'trash',
+  selected: null as string | null,
+  note: null as Note | null,
+  preview: false,
+  dirty: false,
+  saveState: 'saved' as 'saved' | 'dirty' | 'empty',
+  saveText: '已保存',
+  railOpen: false,
+  railSearch: '',
+  docVersion: 0,
+  toast: { show: false, msg: '', action: '', fn: null as null | (() => void) },
+  confirm: { show: false, text: '', label: '删除', fn: null as null | (() => void) },
+  settingsOpen: false,
+  aboutOpen: false,
+  paletteOpen: false,
+  dirPopOpen: false,
+  dirInputNonce: 0,
+  version: '0.1.1',
+})
+
+/* ---------------- editor binding ---------------- */
+
+let editorApi: EditorApi | null = null
+export function bindEditor(apiObj: EditorApi | null) {
+  editorApi = apiObj
+}
+export function editor() {
+  return editorApi
+}
+
+/* ---------------- timers ---------------- */
+
+let saveTimer: ReturnType<typeof setInterval> | undefined
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+let uiSaveTimer: ReturnType<typeof setTimeout> | undefined
+let treeSeq = 0
+
+/* ---------------- toast / confirm ---------------- */
+
+export function toast(msg: string, action = '', fn?: () => void) {
+  state.toast.msg = msg
+  state.toast.action = action
+  state.toast.fn = fn || null
+  state.toast.show = true
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    state.toast.show = false
+    state.toast.fn = null
+  }, action ? 5000 : 2400)
+}
+
+export function runToastAction() {
+  const fn = state.toast.fn
+  state.toast.show = false
+  state.toast.fn = null
+  clearTimeout(toastTimer)
+  if (fn) fn()
+}
+
+export function askConfirm(text: string, label: string, fn: () => void) {
+  state.confirm.text = text
+  state.confirm.label = label
+  state.confirm.fn = fn
+  state.confirm.show = true
+}
+
+export function closeConfirm() {
+  state.confirm.show = false
+  state.confirm.fn = null
+}
+
+export function runConfirm() {
+  const fn = state.confirm.fn
+  state.confirm.show = false
+  state.confirm.fn = null
+  if (fn) fn()
+}
+
+/* ---------------- theme / prefs ---------------- */
+
+export function applyTheme() {
+  document.documentElement.setAttribute('data-theme', state.prefs.theme)
+}
+
+export function persistPrefs() {
+  const data = { v: 1, ...state.prefs }
+  try {
+    localStorage.setItem('zfook.ui.v1', JSON.stringify(data))
+  } catch {
+    /* ignore */
+  }
+  clearTimeout(uiSaveTimer)
+  uiSaveTimer = setTimeout(() => {
+    api.putUI({ ...state.prefs }).catch(() => {})
+  }, 250)
+}
+
+export function setTheme(t: 'dark' | 'light') {
+  state.prefs.theme = t
+  applyTheme()
+  editorApi?.setTheme(t)
+  persistPrefs()
+}
+
+export function toggleTheme() {
+  setTheme(state.prefs.theme === 'dark' ? 'light' : 'dark')
+}
+
+export function setAutosave(min: number) {
+  state.prefs.autosaveMin = min || 5
+  scheduleAutosave()
+  persistPrefs()
+  toast(`每 ${state.prefs.autosaveMin} 分钟自动保存`)
+}
+
+export function scheduleAutosave() {
+  clearInterval(saveTimer)
+  const ms = Math.max(1, state.prefs.autosaveMin || 5) * 60000
+  saveTimer = setInterval(() => {
+    if (state.dirty || hasPendingEdit()) void commit()
+  }, ms)
+}
+
+/** 编辑器里是否已有尚未反映进 state.note.content 的输入（Vditor 回调有防抖） */
+export function hasPendingEdit(): boolean {
+  const n = state.note
+  if (!n || !editorApi) return false
+  try {
+    return editorApi.getValue() !== n.content
+  } catch {
+    return false
+  }
+}
+
+/* ---------------- boot ---------------- */
+
+export async function boot() {
+  let ui: Partial<Prefs> | null = null
+  try {
+    ui = await api.getUI()
+  } catch {
+    ui = null
+  }
+  if (!ui || typeof ui !== 'object' || Object.keys(ui).length === 0) {
+    try {
+      ui = JSON.parse(localStorage.getItem('zfook.ui.v1') || 'null')
+    } catch {
+      ui = null
+    }
+  }
+  const merged: Prefs = { ...DEFAULT_PREFS, ...(ui || {}) } as Prefs
+  if (!merged.collapsed || typeof merged.collapsed !== 'object') merged.collapsed = {}
+  if (merged.autosaveMin !== 1 && merged.autosaveMin !== 5 && merged.autosaveMin !== 10 && merged.autosaveMin !== 30) {
+    merged.autosaveMin = 5
+  }
+  if (merged.theme !== 'light' && merged.theme !== 'dark') merged.theme = 'dark'
+  state.prefs = merged
+  applyTheme()
+
+  api
+    .health()
+    .then((h) => {
+      if (h?.version) state.version = h.version
+    })
+    .catch(() => {})
+
+  await Promise.all([refreshTree(), refreshTags(), refreshTrash()])
+  if (state.prefs.selected) {
+    try {
+      await openNote(state.prefs.selected, true)
+    } catch {
+      state.prefs.selected = null
+      persistPrefs()
+    }
+  }
+  scheduleAutosave()
+  state.ready = true
+}
+
+/* ---------------- data refresh ---------------- */
+
+export async function refreshTree() {
+  const seq = ++treeSeq
+  const roots = await api.tree(state.prefs.tag || '', state.railSearch.trim())
+  if (seq !== treeSeq) return
+  state.roots = roots
+}
+
+export async function refreshTags() {
+  state.tags = await api.tags()
+}
+
+export async function refreshTrash() {
+  state.trash = await api.trash()
+}
+
+/* ---------------- tree helpers ---------------- */
+
+export function expandPath(dir: string) {
+  const segs = dir.split('/').filter(Boolean)
+  segs.forEach((_, i) => {
+    state.prefs.collapsed[segs.slice(0, i + 1).join('/')] = false
+  })
+}
+
+export function allDirPaths(roots: TreeNode[] = state.roots): string[] {
+  const out: string[] = []
+  const walk = (list: TreeNode[]) => {
+    list.forEach((n) => {
+      out.push(n.path)
+      walk(n.dirs)
+    })
+  }
+  walk(roots)
+  return out
+}
+
+export function toggleDir(path: string) {
+  state.prefs.collapsed[path] = !state.prefs.collapsed[path]
+  persistPrefs()
+}
+
+export function selectDir(path: string) {
+  state.prefs.dir = path
+  state.prefs.collapsed[path] = !state.prefs.collapsed[path]
+  if (state.view === 'trash') {
+    state.view = 'editor'
+    state.selected = null
+  }
+  persistPrefs()
+}
+
+export function foldAll() {
+  const dirs = allDirPaths()
+  const anyOpen = dirs.some((p) => !state.prefs.collapsed[p])
+  dirs.forEach((p) => {
+    state.prefs.collapsed[p] = anyOpen
+  })
+  persistPrefs()
+}
+
+export function toggleTag(tag: string) {
+  selectTag(state.prefs.tag === tag ? null : tag)
+}
+
+export function selectTag(tag: string | null) {
+  state.prefs.tag = tag
+  persistPrefs()
+  void refreshTree()
+}
+
+export function openDirInput() {
+  if (state.view === 'trash') {
+    state.view = 'editor'
+    state.preview = false
+  }
+  state.dirInputNonce++
+}
+
+/* ---------------- save state ---------------- */
+
+function setSaved(d: Date | string) {
+  state.dirty = false
+  state.saveState = 'saved'
+  state.saveText = '已保存 ' + hhmm(d)
+}
+
+export function onEditorInput(value: string) {
+  const n = state.note
+  if (!n) return
+  // Vditor 的 input 回调有 ~800ms 延迟：保存（Ctrl+S/切走）之后它才带着同一份内容补报一次，
+  // 不判等就会把刚存好的状态又标成「未保存」，离开页面时还会无谓重写一次。
+  if (value === n.content) return
+  n.content = value
+  state.dirty = true
+  state.saveState = 'dirty'
+  state.saveText = '未保存 ' + hhmm(new Date())
+}
+
+/* ---------------- notes ---------------- */
+
+export async function openNote(id: string, initial = false) {
+  if (!initial) {
+    if (state.dirty || hasPendingEdit()) await commit()
+  }
+  const n = await api.getNote(id)
+  state.note = { ...n, draft: false }
+  state.selected = id
+  state.view = 'editor'
+  state.preview = false
+  state.prefs.dir = dirOf(id)
+  state.prefs.selected = id
+  expandPath(dirOf(id))
+  setSaved(n.updated)
+  state.docVersion++
+  persistPrefs()
+  if (!initial) void nextTickFocus()
+}
+
+function nextTickFocus() {
+  setTimeout(() => {
+    if (!state.preview) editorApi?.focus()
+  }, 30)
+}
+
+export async function commit(keepalive = false) {
+  const n = state.note
+  if (!n) return
+  if (editorApi) n.content = editorApi.getValue()
+  const content = n.content
+  const empty = !content.trim()
+
+  if (n.draft) {
+    if (empty) {
+      state.dirty = false
+      state.saveState = 'empty'
+      state.saveText = '空笔记 · 不会保存'
+      return
+    }
+    try {
+      const targetDir = n.dir || state.prefs.dir || 'inbox'
+      const created = await api.createNote(targetDir, content, n.tags || [], keepalive)
+      state.note = { ...created, draft: false, content }
+      state.selected = created.id
+      state.prefs.selected = created.id
+      state.prefs.dir = dirOf(created.id)
+      setSaved(new Date(created.updated))
+      persistPrefs()
+      await Promise.all([refreshTree(), refreshTags()])
+    } catch (e: any) {
+      toast('保存失败：' + (e?.message || e))
+    }
+    return
+  }
+
+  try {
+    const updated = await api.updateNote(n.id, content, n.tags || [], keepalive)
+    n.updated = updated.updated
+    n.created = updated.created
+    n.tags = updated.tags
+    setSaved(new Date(updated.updated))
+    await Promise.all([refreshTree(), refreshTags()])
+  } catch (e: any) {
+    toast('保存失败：' + (e?.message || e))
+  }
+}
+
+export async function saveNow() {
+  const n = state.note
+  if (!n) return
+  const current = editorApi ? editorApi.getValue() : n.content
+  const wasEmptyDraft = !!n.draft && !current.trim()
+  await commit()
+  toast(wasEmptyDraft ? '空笔记不会保存' : '已保存 ' + hhmm(new Date()))
+}
+
+/** 离开页面 / 切后台时尽快落盘（keepalive 让浏览器别把请求掐掉） */
+export function flushOnLeave(keepalive: boolean) {
+  if (!state.note) return
+  if (state.dirty || hasPendingEdit()) void commit(keepalive)
+}
+
+export async function togglePreview() {
+  if (!state.note) return
+  if (!state.preview) {
+    await commit()
+    state.preview = true
+  } else {
+    state.preview = false
+    nextTickFocus()
+  }
+}
+
+export async function newDraft(dir?: string, initial?: string) {
+  if (state.dirty || hasPendingEdit()) await commit()
+  const target = dir || state.prefs.dir || 'inbox'
+  const now = new Date().toISOString()
+  const text = initial || ''
+  state.note = { id: '', draft: true, content: text, tags: [], created: now, updated: now, dir: target }
+  state.selected = null
+  state.prefs.selected = null
+  state.prefs.dir = target
+  state.view = 'editor'
+  state.preview = false
+  expandPath(target)
+  if (text.trim()) {
+    state.dirty = true
+    state.saveState = 'dirty'
+    state.saveText = '未保存 ' + hhmm(new Date())
+  } else {
+    state.dirty = false
+    state.saveState = 'empty'
+    state.saveText = '空笔记 · 不会保存'
+  }
+  state.docVersion++
+  state.railOpen = false
+  persistPrefs()
+  nextTickFocus()
+}
+
+export async function deleteCurrent() {
+  const n = state.note
+  if (!n) return
+  if (n.draft) {
+    state.note = null
+    state.selected = null
+    state.prefs.selected = null
+    state.dirty = false
+    state.preview = false
+    persistPrefs()
+    return
+  }
+  const id = n.id
+  try {
+    await api.deleteNote(id)
+    state.note = null
+    state.selected = null
+    state.prefs.selected = null
+    state.preview = false
+    setSaved(new Date())
+    persistPrefs()
+    await Promise.all([refreshTree(), refreshTags(), refreshTrash()])
+    toast('已移入回收站 · 30 天后自动清理', '撤销', () => {
+      void restoreTrash(id)
+    })
+  } catch (e: any) {
+    toast('删除失败：' + (e?.message || e))
+  }
+}
+
+/* ---------------- trash ---------------- */
+
+export async function showTrash() {
+  if (state.dirty || hasPendingEdit()) await commit()
+  state.note = null
+  state.view = 'trash'
+  state.selected = null
+  state.prefs.selected = null
+  state.preview = false
+  state.railOpen = false
+  persistPrefs()
+  await refreshTrash()
+}
+
+export function backFromTrash() {
+  state.view = 'editor'
+  state.selected = null
+  state.preview = false
+}
+
+export async function restoreTrash(id: string) {
+  try {
+    await api.restore(id)
+    await Promise.all([refreshTree(), refreshTags(), refreshTrash()])
+    toast('已恢复到 ' + dirOf(id))
+  } catch (e: any) {
+    toast('恢复失败：' + (e?.message || e))
+  }
+}
+
+export function destroyTrash(item: TrashItem) {
+  askConfirm(`「${item.title}」将从磁盘彻底删除，无法恢复。`, '彻底删除', async () => {
+    try {
+      await api.destroyTrash(item.id)
+      await refreshTrash()
+      toast('已彻底删除')
+    } catch (e: any) {
+      toast('删除失败：' + (e?.message || e))
+    }
+  })
+}
+
+/* ---------------- dirs / move ---------------- */
+
+export async function createDir(input: string) {
+  const raw = input.trim().replace(/^\/+|\/+$/g, '')
+  if (!raw) return
+  const parts = raw.split('/').map((x) => x.trim()).filter(Boolean)
+  let full: string
+  if (parts[0] === 'inbox' || parts[0] === 'notes') {
+    full = parts.join('/')
+  } else {
+    const base = state.prefs.dir || 'inbox'
+    full = base + '/' + parts.join('/')
+  }
+  try {
+    const res = await api.createDir(full)
+    state.prefs.dir = res.path
+    expandPath(res.path)
+    persistPrefs()
+    await refreshTree()
+    toast('已创建 ' + res.path)
+  } catch (e: any) {
+    toast('创建目录失败：' + (e?.message || e))
+  }
+}
+
+export async function moveCurrentTo(dir: string) {
+  const n = state.note
+  if (!n) return
+  if (n.draft) {
+    state.prefs.dir = dir
+    n.dir = dir
+    expandPath(dir)
+    persistPrefs()
+    toast('已移到 ' + dir)
+    return
+  }
+  try {
+    if (editorApi) n.content = editorApi.getValue()
+    if (state.dirty || hasPendingEdit()) {
+      await commit()
+    }
+    const moved = await api.moveNote(n.id, dir)
+    state.note = { ...moved, draft: false }
+    state.selected = moved.id
+    state.prefs.selected = moved.id
+    state.prefs.dir = dir
+    expandPath(dir)
+    persistPrefs()
+    await refreshTree()
+    toast('已移到 ' + dir)
+  } catch (e: any) {
+    toast('移动失败：' + (e?.message || e))
+  }
+}
+
+/* ---------------- tags on note ---------------- */
+
+export function addTag(tag: string) {
+  const n = state.note
+  if (!n) return
+  const v = tag.trim().replace(/^#/, '')
+  if (!v) return
+  if (!n.tags.includes(v)) n.tags = [...n.tags, v]
+  state.dirty = true
+  state.saveState = 'dirty'
+  state.saveText = '未保存 ' + hhmm(new Date())
+}
+
+export function removeTag(tag: string) {
+  const n = state.note
+  if (!n) return
+  n.tags = n.tags.filter((t) => t !== tag)
+  state.dirty = true
+  state.saveState = 'dirty'
+  state.saveText = '未保存 ' + hhmm(new Date())
+}

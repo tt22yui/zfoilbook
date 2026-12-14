@@ -1,0 +1,93 @@
+# zfook · 泽波笔记
+
+[简体中文](README.md) | **English**
+
+**Complex notes, folded down to a single page.**
+
+Single-user · plain Markdown on disk · minimal quick-capture · self-hosted with Docker
+
+## What it is
+
+A note-taking tool built for exactly one person. No black-box database, no subscriptions, no
+cloud lock-in — every note you write is a `.md` file sitting in the directory you mount. Version
+it with `git` whenever you like, or open it directly in Obsidian or VSCode.
+
+## The name
+
+- **泽波笔记** (zé bō bǐ jì) — the Chinese name is unchanged. `z` for 泽, `foil` for 波, a pair
+  you can call out loud and still recognize each other by; 泽 also carries the sense of soaking
+  and polishing — the complex is softened first, then pressed thin.
+- **zfook** — `zfoilbook` compressed to five letters: `z` + `f` (foil) + `ook` (book). Brand and
+  code identifiers are one and the same now: `zfook` (module, image, CLI, env vars).
+
+## Features (v0.1.1)
+
+- [x] Open and write; auto-saves every 5 minutes (1/5/10/30 configurable), and saves immediately when you leave, switch away, or press `Ctrl+S`
+- [x] **The first line is the title** — no separate title field (title = first non-empty line of the body with Markdown stripped)
+- [x] Hierarchical directory tree on the left; the tree path mirrors the directory on disk
+- [x] Empty notes are never written to disk (dropped when you switch away)
+- [x] Deleted notes go to the trash and stay recoverable for 30 days
+- [x] `#tag` parsing and filtering
+- [x] Full-text search (Ctrl/Cmd + K)
+- [x] Pasted images are saved automatically to `attachments/`
+- [x] Dark / light themes
+- [x] One container; up and running with a single docker command
+
+## Quick start
+
+```bash
+docker run -d --name zfook -p 8080:8080 \
+  -v /path/to/notes:/data \
+  -e TZ=Asia/Shanghai \
+  zfook:0.1.1
+```
+
+Open http://localhost:8080 in a browser.
+
+> ⚠️ **There is no login page — anyone can access it by default.** That is fine on a LAN or
+> localhost. If you expose it to the public internet, put Basic Auth on a reverse proxy first
+> (Caddy `basicauth` / Nginx `auth_basic`); otherwise you are publishing your notes directory.
+
+## Local development
+
+```bash
+# Backend (Go module lives in server/)
+cd server && go run .          # defaults to :8080, data directory ./data
+
+# Frontend (another terminal; Vite proxies /api and /attachments to :8080)
+cd web && npm install && npm run dev
+```
+
+Build: `cd web && npm run build` (also syncs the output to `server/web/dist` for `go:embed`).
+
+> A fresh clone has no `server/web/dist`, so `go vet` / `go test` fail with
+> `pattern all:web/dist: no matching files found`. Run the frontend build once first
+> (CI works around it with a placeholder file).
+
+End-to-end acceptance: start the server pointed at a temporary data directory, then run
+`cd web && npm run test:e2e` (see the header of `web/tests/e2e.cjs`).
+
+## Data directory
+
+```
+/data
+├── inbox/          quick notes land here by default
+├── notes/          main area; create nested directories freely
+├── attachments/    images
+├── .trash/         trash, purged automatically after 30 days
+└── .index.db       FTS5 index; safe to delete and rebuild
+```
+
+## Status
+
+**v0.1.1 implemented**: Go backend (`server/`, SQLite FTS5 index) + Vue3 / Vditor IR frontend
+(`web/`) + multi-stage `Dockerfile` / `docker-compose.yml`.
+
+> Editor round-trips are normalized by Lute (consecutive blank lines collapsed, tables
+> re-flowed, trailing newline added, hard line breaks made with trailing spaces are lost). Leave
+> a blank line between paragraphs. Notes are plain Markdown — the `.md` file is the single source
+> of truth.
+
+## License
+
+[Apache License 2.0](LICENSE)

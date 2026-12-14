@@ -1,0 +1,13 @@
+.git
+.workbuddy
+data
+prototype
+ai
+web/node_modules
+web/dist
+web/public/vditor
+server/web/dist
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
