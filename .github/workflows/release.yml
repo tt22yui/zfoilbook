@@ -1,8 +1,12 @@
-# 发版流水线：打 v*.*.* tag → 构建 linux/amd64 + linux/arm64 镜像 → 推 GHCR
+# 发版流水线：打 v*.*.* tag → 构建 linux/amd64 + linux/arm64 镜像 → 同时推 GHCR 与阿里云 ACR
 # → 按架构各导一份 `docker load` 可用的 tar.gz → 在 runner 上真起容器验 /api/health 与版本号
 # → 建 Release 并把两个 tar.gz 挂上去。
 #
-# 参考 zfeed 的 release.yml（去掉了阿里云 ACR：zfook 只推 GHCR）。
+# ACR 是给国内 NAS（极空间等）用的：ghcr.io 在多数家庭宽带下拉不动，
+# 而 ACR 上海节点可以直连。两条分发路径共用同一次 buildx 构建，
+# metadata-action 会给两个仓库打同一批标签，不会多编译一次。
+#
+# 参考 zfeed 的 release.yml。
 #
 # 为什么 tar 要「按架构各构建一次」：
 #   docker buildx 多平台构建出来的产物是 manifest list，`--output type=docker`
@@ -34,6 +38,11 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
+  # ACR：华东2（上海），命名空间 nologin，仓库 zfook。
+  # 新个人实例（2024-09 之后创建）只有专属域名，旧版 registry.cn-*.aliyuncs.com
+  # 已不能用（登录会 403），所以必须用控制台「公网地址」里的 crpi- 域名。
+  ACR_REGISTRY: crpi-9sbtevs7seg2xgt4.cn-shanghai.personal.cr.aliyuncs.com
+  ACR_IMAGE: crpi-9sbtevs7seg2xgt4.cn-shanghai.personal.cr.aliyuncs.com/nologin/zfook
   PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
@@ -116,11 +125,25 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # ACR 凭证走 secrets，缺失时 login-action 会失败 —— 宁可发版失败，
+      # 也不要静默跳过 ACR：那样国内 NAS 那边会一直拉到旧版还以为流水线是好的。
+      - name: 登录阿里云 ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
       - name: 生成镜像标签
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ steps.vars.outputs.image }}
+          # 两个仓库共用同一批标签（0.1.2 / 0.1 / latest）。
+          # metadata-action 对多行 images 会分别生成完整的 tags 列表，
+          # 所以 push 时两个仓库都能拿到全部标签，不需要写两遍语义规则。
+          images: |
+            ${{ steps.vars.outputs.image }}
+            ${{ env.ACR_IMAGE }}
           # 前两条：tag push 时从 git ref 解析 semver。
           # 手动补发时 ref 不是 tag，semver 解析不出东西，所以用后两条 raw 兜底
           # （enable 只在 workflow_dispatch 下为 true，tag push 时不会重复打标签）。
@@ -137,7 +160,9 @@ jobs:
 
       # 一份源码编两个架构，产物是 manifest list，直接进 registry。
       # provenance/sbom 必须关：新版 BuildKit 默认附一张 attestation manifest，
-      # docker exporter 导不了，部分 registry 也会拒收。
+      # 它的 config 是 application/vnd.oci.empty.v1+json，ACR 会拒收并报
+      # "denied: unknown manifest class ..."，整个 push 失败。GHCR 认这个类型，
+      # 但为了两个仓库用同一次构建，统一关掉（docker exporter 同样导不了）。
       - name: 构建并推送多平台镜像
         uses: docker/build-push-action@v6
         with:
@@ -309,6 +334,7 @@ jobs:
         env:
           TAG: ${{ steps.vars.outputs.tag }}
           IMAGE: ${{ steps.vars.outputs.image }}
+          ACR_IMAGE: ${{ env.ACR_IMAGE }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -338,11 +364,15 @@ jobs:
 
           不想手动传包的话，直接拉镜像更省事：
           `docker pull ghcr.io/OWNER/REPO:vX.Y.Z`（同样有 `latest` 与 `0.1` 这类短标签）
+
+          国内 NAS（极空间等）连不上 ghcr.io，用同一版本的阿里云 ACR 镜像：
+          `docker pull ACR_IMAGE_PLACEHOLDER:vX.Y.Z`
+          ACR 上同样有 `latest` 与三位版本号去掉补丁位的标签（如 `0.1`）。
           EOF
 
-          # 正文里的 vX.Y.Z / OWNER/REPO 是占位符（heredoc 用了引号，不展开变量），
+          # 正文里的 vX.Y.Z / OWNER/REPO / ACR_IMAGE_PLACEHOLDER 是占位符（heredoc 用了引号，不展开变量），
           # 这里换成这次的真实值，让命令能被直接复制粘贴。
-          sed -i "s|vX\.Y\.Z|$TAG|g; s|ghcr\.io/OWNER/REPO|$IMAGE|g" "$notes"
+          sed -i "s|vX\.Y\.Z|$TAG|g; s|ghcr\.io/OWNER/REPO|$IMAGE|g; s|ACR_IMAGE_PLACEHOLDER|$ACR_IMAGE|g" "$notes"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG 已存在，只补传附件"

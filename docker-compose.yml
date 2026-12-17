@@ -1,6 +1,8 @@
 services:
   zfook:
-    image: zfook:0.1.2
+    # 默认拉阿里云 ACR 镜像（发版流水线自动推送，国内可直连）；
+    # 连得上 ghcr.io 的话可换成 ghcr.io/tt22yui/zfook:latest
+    image: crpi-9sbtevs7seg2xgt4.cn-shanghai.personal.cr.aliyuncs.com/nologin/zfook:latest
     container_name: zfook
     restart: unless-stopped
     ports:

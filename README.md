@@ -42,6 +42,10 @@ docker run -d --name zfook -p 8080:8080 \
 
 浏览器打开 http://localhost:8080 。
 
+> 镜像由发版流水线推送到 GHCR（`ghcr.io/tt22yui/zfook`）和阿里云 ACR
+> （`crpi-9sbtevs7seg2xgt4.cn-shanghai.personal.cr.aliyuncs.com/nologin/zfook`）。
+> 国内网络拉不动 ghcr.io 时，把上面的镜像名换成 ACR 地址即可（标签同样支持 `latest` / `0.1` / 完整版本号）。
+
 > ⚠️ **没有登录页，默认谁都能访问。** 只在自己内网 / 本机跑没问题；
 > 要暴露到公网，必须先在反代上加 Basic Auth（Caddy `basicauth` / Nginx `auth_basic`），
 > 否则等于把笔记目录公开。

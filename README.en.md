@@ -44,6 +44,10 @@ docker run -d --name zfook -p 8080:8080 \
 
 Open http://localhost:8080 in a browser.
 
+> Images are published to both GHCR (`ghcr.io/tt22yui/zfook`) and Aliyun ACR
+> (`crpi-9sbtevs7seg2xgt4.cn-shanghai.personal.cr.aliyuncs.com/nologin/zfook`).
+> If ghcr.io is unreachable from your network, substitute the ACR address (same tags: `latest`, `0.1`, or the full version).
+
 > ⚠️ **There is no login page — anyone can access it by default.** That is fine on a LAN or
 > localhost. If you expose it to the public internet, put Basic Auth on a reverse proxy first
 > (Caddy `basicauth` / Nginx `auth_basic`); otherwise you are publishing your notes directory.
