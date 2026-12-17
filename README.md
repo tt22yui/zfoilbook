@@ -18,7 +18,7 @@
   「泽」取浸润、润色的意思 —— 复杂的先被润开，再被压薄。
 - **zfook** —— 把 `zfoilbook` 压成五个字母：`z` + `f`（foil）+ `ook`（book）。品牌与代码标识统一用 `zfook`（module、镜像、CLI、环境变量）。
 
-## 特性（v0.1.3）
+## 特性（v0.1.4）
 
 - [x] 打开即写，每 5 分钟自动保存（可配 1/5/10/30），离开 / 切后台 / `Ctrl+S` 即存
 - [x] **第一行就是标题**，没有单独的标题输入框（标题 = 正文首个非空行剥掉 Markdown 标记）
@@ -37,7 +37,7 @@
 docker run -d --name zfook -p 8080:8080 \
   -v /path/to/notes:/data \
   -e TZ=Asia/Shanghai \
-  zfook:0.1.3
+  zfook:0.1.4
 ```
 
 浏览器打开 http://localhost:8080 。
@@ -80,7 +80,7 @@ cd web && npm install && npm run dev
 
 ## 状态
 
-**v0.1.3 已实现**：Go 后端（`server/`，SQLite FTS5 索引）+ Vue3 / Vditor IR 前端（`web/`）+
+**v0.1.4 已实现**：Go 后端（`server/`，SQLite FTS5 索引）+ Vue3 / Vditor IR 前端（`web/`）+
 多阶段 `Dockerfile` / `docker-compose.yml`。
 
 > 编辑器回写会经 Lute 规范化（连续空行折叠、表格重排、末尾补换行、尾空格硬换行会丢），
