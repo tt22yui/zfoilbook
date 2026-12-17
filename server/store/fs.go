@@ -328,6 +328,31 @@ func (s *Store) allocIDLocked() (string, error) {
 	return "", errors.New("failed to allocate note id")
 }
 
+// dropRemovedInlineTags 去掉那些「旧正文里有 #标签、新正文里已删掉」的标签，
+// 让删掉正文里的 #tag 时标签跟着消失；旧正文里本来就没有的（手动）标签原样保留。
+func dropRemovedInlineTags(tags []string, oldContent, newContent string) []string {
+	still := map[string]bool{}
+	for _, t := range InlineTags(newContent) {
+		still[t] = true
+	}
+	removed := map[string]bool{}
+	for _, t := range InlineTags(oldContent) {
+		if !still[t] {
+			removed[t] = true
+		}
+	}
+	if len(removed) == 0 {
+		return tags
+	}
+	out := make([]string, 0, len(tags))
+	for _, t := range tags {
+		if !removed[t] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // UpdateNote 覆盖保存正文与标签；updated 刷新，created 与目录归属保留。
 func (s *Store) UpdateNote(id, content string, tags []string) (*Note, error) {
 	clean, err := CleanID(id)
@@ -353,10 +378,14 @@ func (s *Store) UpdateNote(id, content string, tags []string) (*Note, error) {
 	if tags == nil {
 		tags = old.Tags
 	}
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	// 旧正文里由 #标签 自动提取、新正文里已删掉的标签同步移除；
+	// 手动添加（没在正文里出现过）的标签不受影响。
+	tags = dropRemovedInlineTags(tags, old.Content, content)
 	n := &Note{
 		ID:      clean,
 		Dir:     s.mf.folderFor(clean),
-		Content: strings.ReplaceAll(content, "\r\n", "\n"),
+		Content: content,
 		Tags:    ExtractTags(content, tags),
 		Created: old.Created,
 		Updated: now,

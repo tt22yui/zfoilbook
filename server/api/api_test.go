@@ -141,9 +141,9 @@ func TestNotesAPI(t *testing.T) {
 		t.Fatalf("search = %d %v", code, out)
 	}
 
-	// 标签
+	// 标签：正文里的 #测试 在更新时已被删掉，标签随之同步移除
 	code, out = doJSON(t, "GET", srv.URL+"/api/tags", nil)
-	if code != 200 || len(out["items"].([]any)) == 0 {
+	if code != 200 || len(out["items"].([]any)) != 0 {
 		t.Fatalf("tags = %d %v", code, out)
 	}
 

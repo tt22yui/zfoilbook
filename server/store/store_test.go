@@ -186,15 +186,61 @@ func TestNoteCRUDAndIndex(t *testing.T) {
 	if roots[1].Count != 1 || len(roots[1].Dirs) != 1 || roots[1].Dirs[0].Path != "notes/技术" {
 		t.Fatalf("notes tree = %+v", roots[1])
 	}
-	tags := s.Tags()
-	found := false
-	for _, tc := range tags {
-		if tc.Tag == "测试" && tc.Count == 1 {
-			found = true
-		}
+	// 旧正文里的 #测试 在新正文里被删掉了：标签同步移除；手动传的 demo 保留
+	if len(upd.Tags) != 1 || upd.Tags[0] != "demo" {
+		t.Fatalf("updated tags = %v, want [demo]", upd.Tags)
 	}
-	if !found {
+	tags := s.Tags()
+	if len(tags) != 1 || tags[0].Tag != "demo" || tags[0].Count != 1 {
 		t.Fatalf("tags = %+v", tags)
+	}
+}
+
+func TestInlineTagRemovalSyncs(t *testing.T) {
+	s := newTestStore(t)
+
+	// 正文里的 #gone #keep + 手动标签 manual
+	n, err := s.CreateNote("inbox", "标题 #gone #keep\n正文", []string{"manual"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if strings.Join(n.Tags, ",") != "manual,gone,keep" {
+		t.Fatalf("created tags = %v", n.Tags)
+	}
+
+	// 模拟前端：删掉正文里的 #gone，但客户端仍把旧标签数组整体传回来
+	upd, err := s.UpdateNote(n.ID, "标题 #keep\n正文", []string{"manual", "gone", "keep"})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if strings.Join(upd.Tags, ",") != "manual,keep" {
+		t.Fatalf("tags after removing #gone = %v, want [manual keep]", upd.Tags)
+	}
+	// front matter 里也同步删掉，不再粘住
+	raw, err := os.ReadFile(filepath.Join(s.Root, NotesDirName, n.ID+".md"))
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	if strings.Contains(string(raw), "gone") {
+		t.Fatalf("front matter still has gone:\n%s", raw)
+	}
+
+	// tags == nil（只改正文）时，删掉正文里的 #keep 同样同步移除；manual 保留
+	upd, err = s.UpdateNote(n.ID, "标题\n正文", nil)
+	if err != nil {
+		t.Fatalf("update nil tags: %v", err)
+	}
+	if strings.Join(upd.Tags, ",") != "manual" {
+		t.Fatalf("tags after removing #keep = %v, want [manual]", upd.Tags)
+	}
+
+	// 手动标签不受影响：显式传 [] 仍可清空
+	upd, err = s.UpdateNote(n.ID, "标题\n正文", []string{})
+	if err != nil {
+		t.Fatalf("update clear tags: %v", err)
+	}
+	if len(upd.Tags) != 0 {
+		t.Fatalf("tags after clear = %v, want empty", upd.Tags)
 	}
 }
 

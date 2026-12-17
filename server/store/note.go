@@ -89,6 +89,24 @@ func Words(content string) int {
 	return len([]rune(reWord.ReplaceAllString(content, "")))
 }
 
+// InlineTags 只从正文里提取 #标签（去重，保持出现顺序）。
+func InlineTags(content string) []string {
+	out := make([]string, 0)
+	seen := map[string]bool{}
+	for _, m := range reTagInline.FindAllStringSubmatch(content, -1) {
+		if len(m) <= 1 {
+			continue
+		}
+		t := strings.TrimSpace(m[1])
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
+}
+
 // ExtractTags 从正文里提取 #标签，与 front matter 里的标签取并集去重。
 func ExtractTags(content string, fmTags []string) []string {
 	out := make([]string, 0, len(fmTags)+2)
@@ -104,10 +122,8 @@ func ExtractTags(content string, fmTags []string) []string {
 	for _, t := range fmTags {
 		add(t)
 	}
-	for _, m := range reTagInline.FindAllStringSubmatch(content, -1) {
-		if len(m) > 1 {
-			add(m[1])
-		}
+	for _, t := range InlineTags(content) {
+		add(t)
 	}
 	return out
 }
