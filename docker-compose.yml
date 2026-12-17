@@ -1,6 +1,6 @@
 services:
   zfook:
-    image: zfook:0.1.1
+    image: zfook:0.1.2
     container_name: zfook
     restart: unless-stopped
     ports:
