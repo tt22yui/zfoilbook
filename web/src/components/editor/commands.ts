@@ -233,6 +233,23 @@ function toggleHead(md: string): string {
   return m ? md.slice(m[0].length) : '## ' + md
 }
 
+/** 在当前光标处直接插入一张已上传的图片（![alt](url)），走原生 input 管线以进 undo 栈 / 触发保存 */
+export function insertImage(vd: Vditor, url: string, alt = '图片'): boolean {
+  if (!vd || !vd.vditor || !vd.vditor.ir) return false
+  const el = editorEl(vd)
+  if (!currentRange(el)) {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    range.collapse(false)
+    const s = window.getSelection()
+    if (!s) return false
+    s.removeAllRanges()
+    s.addRange(range)
+  }
+  const html = '![' + escHTMLText(alt) + '](' + escHTMLText(url) + ')' + WBR
+  return insertInline(el, html)
+}
+
 export function runAction(vd: Vditor, kind: MdAction): void {
   if (!vd || !vd.vditor || !vd.vditor.ir) return
   const el = editorEl(vd)

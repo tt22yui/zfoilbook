@@ -32,6 +32,27 @@ async function req<T>(method: string, url: string, body?: unknown, opts?: { keep
 }
 
 export const api = {
+  /** 上传单张图片，返回 /attachments/... 地址 */
+  async uploadImage(file: File): Promise<string> {
+    const fd = new FormData()
+    fd.append('file', file, file.name || 'image')
+    let res: Response
+    try {
+      res = await fetch('/api/upload', { method: 'POST', body: fd })
+    } catch {
+      throw new Error('连接不上服务，请确认 zfook 正在运行')
+    }
+    const text = await res.text()
+    let data: any = null
+    try {
+      data = text ? JSON.parse(text) : null
+    } catch {
+      data = null
+    }
+    if (!res.ok) throw new Error(data?.error?.message || `上传失败（${res.status}）`)
+    if (!data?.url) throw new Error('上传失败')
+    return data.url as string
+  },
   async health() {
     return req<{ ok: boolean; version: string }>('GET', '/api/health')
   },

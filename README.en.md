@@ -29,7 +29,7 @@ it with `git` whenever you like, or open it directly in Obsidian or VSCode.
 - [x] Deleted notes go to the trash and stay recoverable for 30 days
 - [x] `#tag` parsing and filtering
 - [x] Full-text search (Ctrl/Cmd + K)
-- [x] Pasted images are saved automatically to `attachments/`
+- [x] Image button opens your photo album / file picker and inserts the chosen images directly; pasted screenshots are also saved to `attachments/`
 - [x] Dark / light themes
 - [x] One container; up and running with a single docker command
 

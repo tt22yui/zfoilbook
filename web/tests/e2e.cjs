@@ -11,7 +11,7 @@
  *
  * 覆盖：启动无报错、10 按钮 × 选区三态、选区不丢、撤销、预览态隐藏工具条、
  * 保存三态与顶栏不跳、空稿不落盘、保存后 GET 文本 === 编辑器输出、
- * 粘贴图片上传、回收站删除/恢复/彻底删除、主题持久化、目录新建/移动、
+ * 粘贴图片上传、图片按钮选文件直接插入（单张 / 多选）、回收站删除/恢复/彻底删除、主题持久化、目录新建/移动、
  * 目录树拖拽排序（笔记重排、跨目录、目录跨父移动）、
  * 命令面板搜索、离开页面时落盘。
  */
@@ -275,18 +275,38 @@ async function main() {
     type: '链接',
     expect: '第一段文字[链接](https://)\n\n第二段文字\n',
   });
-  await toolbarCase(page, noteId, '图片占位', {
-    from: 5,
-    to: 5,
-    action: 'image',
-    expect: '第一段文字![图片说明](attachments/)\n\n第二段文字\n',
-  });
-  await toolbarCase(page, noteId, '图片有选中→alt 用选中文字', {
-    from: 0,
-    to: 5,
-    action: 'image',
-    expect: '![第一段文字](attachments/)\n\n第二段文字\n',
-  });
+  // 图片按钮：直接唤系统文件选择器，选完即上传并插入（不再插 attachments/ 占位）
+  await resetAndOpen(page, noteId, BASE_MD);
+  await selectOffsets(page, 5, 5);
+  const [fc1] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.click('.tb[data-md="image"]'),
+  ]);
+  await fc1.setFiles({ name: 'pick.png', mimeType: 'image/png', buffer: Buffer.from(PNG_1X1, 'base64') });
+  await page.waitForTimeout(1200);
+  const imgSaved = await saveAndGet(page, noteId);
+  const im = imgSaved.match(/^第一段文字!\[pick\]\((\/attachments\/\d{4}\/\d{2}\/[^)]+\.png)\)\n\n第二段文字\n$/);
+  check('图片按钮：选图后直接插入光标处', !!im, imgSaved);
+  if (im) {
+    const st = await page.evaluate(async (u) => (await fetch(u)).status, im[1]);
+    check('选图插入的图片可访问', st === 200, st);
+  }
+  // 多选：按选择顺序依次插入
+  await resetAndOpen(page, noteId, BASE_MD);
+  await selectOffsets(page, 5, 5);
+  const [fc2] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.click('.tb[data-md="image"]'),
+  ]);
+  await fc2.setFiles([
+    { name: 'a.png', mimeType: 'image/png', buffer: Buffer.from(PNG_1X1, 'base64') },
+    { name: 'b.png', mimeType: 'image/png', buffer: Buffer.from(PNG_1X1, 'base64') },
+  ]);
+  await page.waitForTimeout(1800);
+  const multiImg = await saveAndGet(page, noteId);
+  const ia = multiImg.indexOf('![a](/attachments/');
+  const ib = multiImg.indexOf('![b](/attachments/');
+  check('图片按钮：多选按序插入两张', ia >= 0 && ib > ia && multiImg.startsWith('第一段文字'), multiImg);
   r = await toolbarCase(page, noteId, '表格：光标落第一个表头格', {
     from: 5,
     to: 5,
@@ -294,9 +314,6 @@ async function main() {
     type: 'A',
     expect: '第一段文字\n\n\n| A | 列 2 |\n| - | ---- |\n|   |      |\n\n第二段文字\n',
   });
-
-  // 图片按钮的占位地址 attachments/ 在 IR 预览里会被浏览器请求一次（预期 404，非应用错误）
-  errors.length = 0;
 
   console.log('\n[3] 撤销回到原文');
   await toolbarCase(page, noteId, '加粗后 Ctrl+Z', {

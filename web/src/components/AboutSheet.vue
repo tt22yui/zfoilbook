@@ -29,7 +29,7 @@ function close() {
         <li>新建笔记<b>为空不落盘</b>：没写标题也没写正文，切走即丢弃</li>
         <li>删除改为<b>回收站 30 天</b>，可恢复；彻底删除需二次确认</li>
         <li>编辑器是 <b>Vditor IR</b>（即时渲染），静态资源本地化，<b>禁 CDN</b></li>
-        <li>粘贴截图自动上传到 <code>attachments/YYYY/MM/</code></li>
+        <li>图片按钮选图或粘贴截图，自动上传到 <code>attachments/YYYY/MM/</code> 并插入</li>
         <li>顶栏中间是 <b>Markdown 工具条</b>；外观、自动保存与回收站收进<b>设置</b>（Ctrl ,）</li>
       </ul>
 

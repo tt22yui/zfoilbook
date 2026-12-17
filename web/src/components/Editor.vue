@@ -11,16 +11,19 @@ import {
   addTag,
   type EditorApi,
 } from '../state'
+import { api as http } from '../api'
 import { renderDoc } from '../lib/markdown'
 import { fullTime, words } from '../lib/utils'
-import { runAction, type MdAction } from './editor/commands'
+import { insertImage, runAction, type MdAction } from './editor/commands'
 
 const mountRef = ref<HTMLElement | null>(null)
 const tagInput = ref('')
 const tagInputRef = ref<HTMLInputElement | null>(null)
+const imgPickRef = ref<HTMLInputElement | null>(null)
 
 let vd: Vditor | null = null
 let ready = false
+let savedImgRange: Range | null = null
 
 const showEditor = computed(() => state.view === 'editor' && !!state.note)
 const currentDir = computed(() => {
@@ -72,6 +75,11 @@ const api: EditorApi = {
     if (vd && ready) vd.focus()
   },
   runAction(kind: string) {
+    // 图片按钮：不再插占位地址，直接唤系统相册/文件选择器，选完即上传插入
+    if (kind === 'image') {
+      openImagePicker()
+      return
+    }
     if (vd && ready) runAction(vd, kind as MdAction)
   },
   setTheme(t) {
@@ -222,10 +230,57 @@ function pickDir() {
   if (!state.note) return
   state.dirPopOpen = true
 }
+
+function openImagePicker() {
+  if (!vd || !ready || !state.note) return
+  savedImgRange = null
+  const el = mountRef.value?.querySelector('.vditor-ir pre.vditor-reset') as HTMLElement | null
+  const sel = window.getSelection()
+  if (el && sel && sel.rangeCount > 0) {
+    const r = sel.getRangeAt(0)
+    if (el.contains(r.commonAncestorContainer)) savedImgRange = r.cloneRange()
+  }
+  imgPickRef.value?.click()
+}
+
+function altFromFileName(name: string): string {
+  return (name || '').replace(/\.[^.\\/]+$/, '').replace(/[[\]\r\n]/g, ' ').trim() || '图片'
+}
+
+async function onPickImages(e: Event) {
+  const input = e.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  if (!files.length || !vd || !ready) return
+  // 文件选择器会夺走焦点：还原打开前的光标位置
+  vd.focus()
+  if (savedImgRange && savedImgRange.startContainer.isConnected) {
+    const sel = window.getSelection()
+    if (sel) {
+      sel.removeAllRanges()
+      sel.addRange(savedImgRange)
+    }
+  }
+  savedImgRange = null
+  let done = 0
+  const errs: string[] = []
+  for (const f of files) {
+    try {
+      const url = await http.uploadImage(f)
+      if (insertImage(vd, url, altFromFileName(f.name))) done++
+      else errs.push((f.name || '图片') + '：插入失败')
+    } catch (err: any) {
+      errs.push((f.name || '图片') + '：' + (err?.message || err))
+    }
+  }
+  if (done) toast(`已插入 ${done} 张图片`)
+  if (errs.length) toast('图片上传失败 · ' + errs[0])
+}
 </script>
 
 <template>
   <div class="editor-wrap" id="editorWrap" :hidden="!showEditor">
+    <input ref="imgPickRef" id="imgPick" type="file" accept="image/*" multiple hidden @change="onPickImages" />
     <div class="editor">
       <template v-if="state.note">
         <div class="meta-row">
@@ -273,7 +328,7 @@ function pickDir() {
         <span><kbd>Ctrl</kbd>+<kbd>K</kbd> 搜索</span>
         <span><kbd>Ctrl</kbd>+<kbd>E</kbd> 预览</span>
         <span><kbd>Ctrl</kbd>+<kbd>S</kbd> 立即保存</span>
-        <span>粘贴截图 → attachments/</span>
+        <span>图片按钮选图 / 粘贴截图 → attachments/</span>
       </div>
     </div>
   </div>
