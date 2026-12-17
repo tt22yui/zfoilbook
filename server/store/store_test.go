@@ -59,14 +59,14 @@ func TestSplitFrontMatterTolerant(t *testing.T) {
 
 func TestTitleAndTags(t *testing.T) {
 	cases := map[string]string{
-		"":                      "无标题",
-		"   \n\n  ":             "无标题",
-		"**加粗的首行** 和 `code`":    "加粗的首行 和 code",
-		"# 标题\n正文":              "标题",
-		"> 引用首行":                "引用首行",
-		"- 列表首行":                "列表首行",
-		"1. 有序首行":               "有序首行",
-		"[链接](http://x) 首行":     "链接 首行",
+		"":                    "无标题",
+		"   \n\n  ":           "无标题",
+		"**加粗的首行** 和 `code`":  "加粗的首行 和 code",
+		"# 标题\n正文":            "标题",
+		"> 引用首行":              "引用首行",
+		"- 列表首行":              "列表首行",
+		"1. 有序首行":             "有序首行",
+		"[链接](http://x) 首行":   "链接 首行",
 		"\n\n  第二行才是标题  \n后面": "第二行才是标题",
 	}
 	for in, want := range cases {
