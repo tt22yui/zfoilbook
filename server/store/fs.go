@@ -13,14 +13,6 @@ import (
 	"time"
 )
 
-const (
-	TrashDirName       = ".trash"
-	AttachmentsDirName = "attachments"
-	UIDirName          = ".ui.json"
-	IndexFileName      = ".index.db"
-	TrashKeepDays      = 30
-)
-
 var (
 	ErrInvalidID  = errors.New("invalid note id")
 	ErrInvalidDir = errors.New("invalid directory")
@@ -30,21 +22,56 @@ var (
 )
 
 // Store 是数据目录的唯一读写入口。所有磁盘操作都经过它。
+// 笔记正文扁平落在 /data/notes/<雪花ID>.md；目录树、目录顺序、笔记顺序与回收站归属
+// 记在 /data/dirs.json（由 s.mf 持有并加锁访问）。
 type Store struct {
 	Root string
 	idx  *Index
-	mu   sync.Mutex
+	mu   sync.RWMutex
+	mf   *manifest
+	sf   snowGenerator
 }
 
-// Open 准备数据目录（inbox / notes / attachments / .trash）并建立索引。
+// Open 准备数据目录（notes / attachments / .trash），必要时迁移旧结构，
+// 加载并自愈 dirs.json，清理过期回收站，最后建立索引。
 func Open(root string) (*Store, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
 	root = abs
-	for _, d := range []string{"inbox", "notes", AttachmentsDirName, TrashDirName} {
+	for _, d := range []string{NotesDirName, AttachmentsDirName, TrashDirName} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	s := &Store{Root: root}
+	_, statErr := os.Stat(filepath.Join(root, DirsFileName))
+	hasManifest := statErr == nil
+	if !hasManifest && needsMigration(root) {
+		s.mf = newManifest()
+		if err := s.migrateLegacy(); err != nil {
+			return nil, err
+		}
+		s.reconcileLocked()
+		if err := s.saveManifestLocked(); err != nil {
+			return nil, err
+		}
+	} else {
+		mf, missingOrCorrupt, err := s.loadManifest()
+		if err != nil {
+			return nil, err
+		}
+		s.mf = mf
+		changed := s.reconcileLocked()
+		if changed || missingOrCorrupt {
+			if err := s.saveManifestLocked(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if s.purgeExpiredLocked() {
+		if err := s.saveManifestLocked(); err != nil {
 			return nil, err
 		}
 	}
@@ -52,11 +79,9 @@ func Open(root string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{Root: root, idx: idx}
-	if err := s.purgeExpired(); err != nil {
-		return nil, err
-	}
-	if err := s.syncIndex(); err != nil {
+	s.idx = idx
+	if err := s.syncIndexLocked(); err != nil {
+		idx.Close()
 		return nil, err
 	}
 	return s, nil
@@ -72,26 +97,14 @@ func (s *Store) Close() error {
 
 /* ---------------- id / path helpers ---------------- */
 
-// CleanID 校验并归一化笔记 id（相对 /data 的路径，如 notes/技术/xxx.md）。
+// CleanID 校验并归一化笔记 id（雪花 base36，允许带 .md 后缀）。
 func CleanID(id string) (string, error) {
-	id = strings.TrimSpace(strings.ReplaceAll(id, "\\", "/"))
-	id = strings.TrimPrefix(id, "/")
-	if id == "" || strings.HasSuffix(id, "/") || !strings.HasSuffix(id, ".md") {
+	id = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(id, "\\", "/")))
+	id = strings.TrimSuffix(id, ".md")
+	if !isSnowID(id) {
 		return "", ErrInvalidID
 	}
-	parts := strings.Split(id, "/")
-	if len(parts) < 2 {
-		return "", ErrInvalidID
-	}
-	if parts[0] != "inbox" && parts[0] != "notes" {
-		return "", ErrInvalidID
-	}
-	for _, p := range parts {
-		if p == "" || p == "." || p == ".." || strings.HasPrefix(p, ".") {
-			return "", ErrInvalidID
-		}
-	}
-	return strings.Join(parts, "/"), nil
+	return id, nil
 }
 
 // CleanDir 校验并归一化目录路径（inbox / notes 或 notes/a/b）。
@@ -113,20 +126,14 @@ func CleanDir(dir string) (string, error) {
 	return strings.Join(parts, "/"), nil
 }
 
-func (s *Store) abs(id string) (string, error) {
-	clean, err := CleanID(id)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(s.Root, filepath.FromSlash(clean)), nil
+// notePath 返回扁平笔记文件的绝对路径（id 需已通过 CleanID）。
+func (s *Store) notePath(id string) string {
+	return filepath.Join(s.Root, NotesDirName, id+".md")
 }
 
-func (s *Store) trashAbs(id string) (string, error) {
-	clean, err := CleanID(id)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(s.Root, TrashDirName, filepath.FromSlash(clean)), nil
+// trashPath 返回回收站里笔记文件的绝对路径（id 需已通过 CleanID）。
+func (s *Store) trashPath(id string) string {
+	return filepath.Join(s.Root, TrashDirName, id+".md")
 }
 
 func dirOf(id string) string {
@@ -179,7 +186,7 @@ func writeAtomic(path string, data []byte) error {
 	return nil
 }
 
-/* ---------------- filename ---------------- */
+/* ---------------- random / filename ---------------- */
 
 func randomBase36(n int) string {
 	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -192,11 +199,6 @@ func randomBase36(n int) string {
 		buf[i] = alphabet[int(buf[i])%len(alphabet)]
 	}
 	return string(buf)
-}
-
-// NewFileName 生成 YYYY-MM-DD-HHMM-xxxx.md（本地时区）。
-func NewFileName(now time.Time) string {
-	return fmt.Sprintf("%s-%s.md", now.Format("2006-01-02-1504"), randomBase36(4))
 }
 
 /* ---------------- parse / render ---------------- */
@@ -228,22 +230,15 @@ func renderNote(n *Note) []byte {
 		Updated:   n.Updated,
 		DeletedAt: n.DeletedAt,
 	}
-	// 只保留显式标签（不含正文里 #tag 派生出来的？为简单起见全部写回，读时再并集去重）
+	// 读时会把正文 #tag 与 front matter 取并集去重，这里全部写回
 	return []byte(fm.serialize(n.Content))
 }
 
 /* ---------------- notes ---------------- */
 
-// ReadNote 读取单篇笔记（正文不含 front matter）。
-func (s *Store) ReadNote(id string) (*Note, error) {
-	clean, err := CleanID(id)
-	if err != nil {
-		return nil, err
-	}
-	p, err := s.abs(clean)
-	if err != nil {
-		return nil, err
-	}
+// readNoteUnlocked 读取单篇笔记并带上 manifest 里的目录。调用方需持有 s.mu（读锁或写锁）。
+func (s *Store) readNoteUnlocked(clean string) (*Note, error) {
+	p := s.notePath(clean)
 	info, err := os.Stat(p)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -255,47 +250,61 @@ func (s *Store) ReadNote(id string) (*Note, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseFile(clean, raw, info.ModTime()), nil
+	n := parseFile(clean, raw, info.ModTime())
+	if s.mf != nil {
+		n.Dir = s.mf.folderFor(clean)
+	}
+	return n, nil
 }
 
-// CreateNote 在指定目录下新建一篇落盘笔记。空内容拒绝落盘。
+// ReadNote 读取单篇笔记（正文不含 front matter）。
+func (s *Store) ReadNote(id string) (*Note, error) {
+	clean, err := CleanID(id)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.readNoteUnlocked(clean)
+}
+
+// CreateNote 在指定目录下新建一篇落盘笔记（雪花 ID 文件名，落到目录顶部）。空内容拒绝落盘。
 func (s *Store) CreateNote(dir, content string, tags []string) (*Note, error) {
-	dir = strings.Trim(strings.ReplaceAll(dir, "\\", "/"), "/")
+	dir = strings.Trim(strings.ReplaceAll(strings.TrimSpace(dir), "\\", "/"), "/")
 	if dir == "" {
 		dir = "inbox"
 	}
-	if dir != "inbox" && dir != "notes" {
-		clean, err := CleanDir(dir)
-		if err != nil {
-			return nil, err
-		}
-		dir = clean
+	dirC, err := CleanDir(dir)
+	if err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(content) == "" {
 		return nil, ErrEmptyNote
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now()
-	var id string
-	for i := 0; i < 8; i++ {
-		id = dir + "/" + NewFileName(now)
-		if _, err := os.Stat(filepath.Join(s.Root, filepath.FromSlash(id))); errors.Is(err, fs.ErrNotExist) {
-			break
-		}
+	if _, err := s.ensureFolderEntryLocked(dirC); err != nil {
+		return nil, err
 	}
+	id, err := s.allocIDLocked()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
 	n := &Note{
 		ID:      id,
+		Dir:     dirC,
 		Content: strings.ReplaceAll(content, "\r\n", "\n"),
 		Tags:    ExtractTags(content, tags),
 		Created: now,
 		Updated: now,
 	}
-	p, err := s.abs(id)
-	if err != nil {
+	if err := writeAtomic(s.notePath(id), renderNote(n)); err != nil {
 		return nil, err
 	}
-	if err := writeAtomic(p, renderNote(n)); err != nil {
+	fe := s.mf.Folders[dirC]
+	fe.Notes = append([]string{id}, fe.Notes...)
+	if err := s.saveManifestLocked(); err != nil {
 		return nil, err
 	}
 	if err := s.indexNote(n, now); err != nil {
@@ -304,7 +313,22 @@ func (s *Store) CreateNote(dir, content string, tags []string) (*Note, error) {
 	return n, nil
 }
 
-// UpdateNote 覆盖保存正文与标签；updated 刷新，created 保留。
+// allocIDLocked 生成一个未占用的雪花 ID（同时避开 notes 与 .trash 里的文件）。
+func (s *Store) allocIDLocked() (string, error) {
+	for i := 0; i < 16; i++ {
+		id := s.sf.next()
+		if _, err := os.Stat(s.notePath(id)); err == nil {
+			continue
+		}
+		if _, err := os.Stat(s.trashPath(id)); err == nil {
+			continue
+		}
+		return id, nil
+	}
+	return "", errors.New("failed to allocate note id")
+}
+
+// UpdateNote 覆盖保存正文与标签；updated 刷新，created 与目录归属保留。
 func (s *Store) UpdateNote(id, content string, tags []string) (*Note, error) {
 	clean, err := CleanID(id)
 	if err != nil {
@@ -312,10 +336,7 @@ func (s *Store) UpdateNote(id, content string, tags []string) (*Note, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, err := s.abs(clean)
-	if err != nil {
-		return nil, err
-	}
+	p := s.notePath(clean)
 	info, err := os.Stat(p)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -334,6 +355,7 @@ func (s *Store) UpdateNote(id, content string, tags []string) (*Note, error) {
 	}
 	n := &Note{
 		ID:      clean,
+		Dir:     s.mf.folderFor(clean),
 		Content: strings.ReplaceAll(content, "\r\n", "\n"),
 		Tags:    ExtractTags(content, tags),
 		Created: old.Created,
@@ -350,7 +372,7 @@ func (s *Store) UpdateNote(id, content string, tags []string) (*Note, error) {
 
 /* ---------------- trash ---------------- */
 
-// DeleteNote 把笔记移进 .trash/<原相对路径> 并在 front matter 记 deleted。
+// DeleteNote 把笔记移进 .trash/<id>.md 并在 front matter 记 deleted，同时记下原目录与原位置。
 func (s *Store) DeleteNote(id string) (*Note, error) {
 	clean, err := CleanID(id)
 	if err != nil {
@@ -358,10 +380,7 @@ func (s *Store) DeleteNote(id string) (*Note, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	src, err := s.abs(clean)
-	if err != nil {
-		return nil, err
-	}
+	src := s.notePath(clean)
 	info, err := os.Stat(src)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -374,23 +393,37 @@ func (s *Store) DeleteNote(id string) (*Note, error) {
 		return nil, err
 	}
 	n := parseFile(clean, raw, info.ModTime())
+	n.Dir = s.mf.folderFor(clean)
 	now := time.Now()
 	n.DeletedAt = &now
-	dst, err := s.trashAbs(clean)
-	if err != nil {
-		return nil, err
-	}
-	if err := writeAtomic(dst, renderNote(n)); err != nil {
+	if err := writeAtomic(s.trashPath(clean), renderNote(n)); err != nil {
 		return nil, err
 	}
 	if err := os.Remove(src); err != nil {
+		return nil, err
+	}
+	index := 0
+	if oe := s.mf.Folders[n.Dir]; oe != nil {
+		for i, x := range oe.Notes {
+			if x == clean {
+				index = i
+				break
+			}
+		}
+		oe.Notes, _ = removeStr(oe.Notes, clean)
+	}
+	if s.mf.Trash == nil {
+		s.mf.Trash = map[string]*trashEntry{}
+	}
+	s.mf.Trash[clean] = &trashEntry{Folder: n.Dir, Index: index}
+	if err := s.saveManifestLocked(); err != nil {
 		return nil, err
 	}
 	s.idx.remove(clean)
 	return n, nil
 }
 
-// RestoreTrash 从回收站恢复原路径。
+// RestoreTrash 从回收站恢复到原目录原位置（目录已不存在则回到 inbox 顶部）。
 func (s *Store) RestoreTrash(id string) (*Note, error) {
 	clean, err := CleanID(id)
 	if err != nil {
@@ -398,10 +431,7 @@ func (s *Store) RestoreTrash(id string) (*Note, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	src, err := s.trashAbs(clean)
-	if err != nil {
-		return nil, err
-	}
+	src := s.trashPath(clean)
 	info, err := os.Stat(src)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -409,10 +439,7 @@ func (s *Store) RestoreTrash(id string) (*Note, error) {
 		}
 		return nil, err
 	}
-	dst, err := s.abs(clean)
-	if err != nil {
-		return nil, err
-	}
+	dst := s.notePath(clean)
 	if _, err := os.Stat(dst); err == nil {
 		return nil, ErrConflict
 	}
@@ -426,9 +453,31 @@ func (s *Store) RestoreTrash(id string) (*Note, error) {
 	if err := writeAtomic(dst, renderNote(n)); err != nil {
 		return nil, err
 	}
-	os.Remove(src)
-	s.removeEmptyParents(filepath.Dir(src))
-	_ = s.indexNote(n, info.ModTime())
+	_ = os.Remove(src)
+	te := s.mf.Trash[clean]
+	delete(s.mf.Trash, clean)
+	dirC, index := "inbox", 0
+	if te != nil {
+		if validFolderPath(te.Folder) {
+			dirC = te.Folder
+		}
+		index = te.Index
+	}
+	if _, ok := s.mf.Folders[dirC]; !ok {
+		dirC, index = "inbox", 0
+	}
+	if _, err := s.ensureFolderEntryLocked(dirC); err != nil {
+		return nil, err
+	}
+	fe := s.mf.Folders[dirC]
+	fe.Notes = insertStr(fe.Notes, clampIndex(index, len(fe.Notes)), clean)
+	if err := s.saveManifestLocked(); err != nil {
+		return nil, err
+	}
+	n.Dir = dirC
+	if info2, err := os.Stat(dst); err == nil {
+		_ = s.indexNote(n, info2.ModTime())
+	}
 	return n, nil
 }
 
@@ -438,10 +487,9 @@ func (s *Store) DestroyTrash(id string) error {
 	if err != nil {
 		return err
 	}
-	p, err := s.trashAbs(clean)
-	if err != nil {
-		return err
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.trashPath(clean)
 	if _, err := os.Stat(p); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return ErrNotFound
@@ -451,28 +499,49 @@ func (s *Store) DestroyTrash(id string) error {
 	if err := os.Remove(p); err != nil {
 		return err
 	}
-	s.removeEmptyParents(filepath.Dir(p))
+	if _, ok := s.mf.Trash[clean]; ok {
+		delete(s.mf.Trash, clean)
+		if err := s.saveManifestLocked(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // ListTrash 列出回收站里的笔记（按删除时间倒序）。
 func (s *Store) ListTrash() ([]NoteMeta, error) {
-	out := make([]NoteMeta, 0)
-	err := s.walkDir(TrashDirName, func(id, path string, info fs.FileInfo) {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return
-		}
-		// 回收站里的 id 是去掉 .trash/ 前缀的原路径
-		origID := strings.TrimPrefix(id, TrashDirName+"/")
-		if _, err := CleanID(origID); err != nil {
-			return
-		}
-		n := parseFile(origID, raw, info.ModTime())
-		out = append(out, n.Meta())
-	})
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	entries, err := os.ReadDir(filepath.Join(s.Root, TrashDirName))
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return []NoteMeta{}, nil
+		}
 		return nil, err
+	}
+	out := make([]NoteMeta, 0)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), ".md")
+		if !isSnowID(id) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		raw, err := os.ReadFile(s.trashPath(id))
+		if err != nil {
+			continue
+		}
+		n := parseFile(id, raw, info.ModTime())
+		n.Dir = "inbox"
+		if te := s.mf.Trash[id]; te != nil && validFolderPath(te.Folder) {
+			n.Dir = te.Folder
+		}
+		out = append(out, n.Meta())
 	}
 	sort.Slice(out, func(i, j int) bool {
 		var ti, tj time.Time
@@ -482,47 +551,46 @@ func (s *Store) ListTrash() ([]NoteMeta, error) {
 		if out[j].DeletedAt != nil {
 			tj = *out[j].DeletedAt
 		}
-		return ti.After(tj)
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return out[i].ID > out[j].ID
 	})
 	return out, nil
 }
 
-func (s *Store) purgeExpired() error {
-	root := filepath.Join(s.Root, TrashDirName)
+// purgeExpiredLocked 清理回收站里删除超过 TrashKeepDays 天的笔记，返回是否有改动。
+func (s *Store) purgeExpiredLocked() bool {
+	entries, err := os.ReadDir(filepath.Join(s.Root, TrashDirName))
+	if err != nil {
+		return false
+	}
 	now := time.Now()
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	changed := false
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), ".md")
+		if !isSnowID(id) {
+			continue
+		}
+		p := s.trashPath(id)
+		raw, err := os.ReadFile(p)
 		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if strings.HasPrefix(d.Name(), ".") && path != root {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".md") {
-			return nil
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil
+			continue
 		}
 		fm, _ := splitFrontMatter(string(raw))
 		if fm.DeletedAt != nil && now.Sub(*fm.DeletedAt) >= TrashKeepDays*24*time.Hour {
-			os.Remove(path)
+			if os.Remove(p) == nil {
+				if _, ok := s.mf.Trash[id]; ok {
+					delete(s.mf.Trash, id)
+				}
+				changed = true
+			}
 		}
-		return nil
-	})
-}
-
-func (s *Store) removeEmptyParents(dir string) {
-	trashRoot := filepath.Join(s.Root, TrashDirName)
-	for dir != trashRoot && strings.HasPrefix(dir, trashRoot) {
-		if err := os.Remove(dir); err != nil {
-			return
-		}
-		dir = filepath.Dir(dir)
 	}
+	return changed
 }
 
 // DaysLeft 返回距彻底清理还剩几天。
@@ -538,178 +606,43 @@ func DaysLeft(deletedAt *time.Time) int {
 	return left
 }
 
-/* ---------------- dirs / move ---------------- */
-
-// CreateDir 创建目录（支持多级，如 notes/技术/架构）。已存在不算错。
-func (s *Store) CreateDir(dir string) (string, error) {
-	clean, err := CleanDir(dir)
-	if err != nil {
-		return "", err
-	}
-	p := filepath.Join(s.Root, filepath.FromSlash(clean))
-	if err := os.MkdirAll(p, 0o755); err != nil {
-		return "", err
-	}
-	return clean, nil
-}
-
-// RenameDir 重命名目录（目录下笔记的 id 随之改变）。
-func (s *Store) RenameDir(from, to string) (string, error) {
-	fromC, err := CleanDir(from)
-	if err != nil {
-		return "", err
-	}
-	toC, err := CleanDir(to)
-	if err != nil {
-		return "", err
-	}
-	if fromC == "inbox" || fromC == "notes" || toC == "inbox" || toC == "notes" {
-		return "", ErrInvalidDir
-	}
-	oldP := filepath.Join(s.Root, filepath.FromSlash(fromC))
-	newP := filepath.Join(s.Root, filepath.FromSlash(toC))
-	if _, err := os.Stat(oldP); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", ErrNotFound
-		}
-		return "", err
-	}
-	if _, err := os.Stat(newP); err == nil {
-		return "", ErrConflict
-	}
-	if err := os.MkdirAll(filepath.Dir(newP), 0o755); err != nil {
-		return "", err
-	}
-	if err := os.Rename(oldP, newP); err != nil {
-		return "", err
-	}
-	if err := s.syncIndex(); err != nil {
-		return "", err
-	}
-	return toC, nil
-}
-
-// MoveNote 把笔记移到另一目录，文件名保持不变（重名时加随机后缀）。
-func (s *Store) MoveNote(id, dir string) (*Note, error) {
-	clean, err := CleanID(id)
-	if err != nil {
-		return nil, err
-	}
-	dirC, err := CleanDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	src, err := s.abs(clean)
-	if err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(src)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, ErrNotFound
-		}
-		return nil, err
-	}
-	if dirOf(clean) == dirC {
-		return s.ReadNote(clean)
-	}
-	newID := dirC + "/" + baseOf(clean)
-	if _, err := os.Stat(filepath.Join(s.Root, filepath.FromSlash(newID))); err == nil {
-		newID = dirC + "/" + strings.TrimSuffix(baseOf(clean), ".md") + "-" + randomBase36(3) + ".md"
-	}
-	dst, err := s.abs(newID)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(src, dst); err != nil {
-		return nil, err
-	}
-	raw, err := os.ReadFile(dst)
-	if err != nil {
-		return nil, err
-	}
-	n := parseFile(newID, raw, info.ModTime())
-	s.idx.remove(clean)
-	_ = s.indexNote(n, info.ModTime())
-	return n, nil
-}
-
 /* ---------------- walk ---------------- */
 
-// walkDir 遍历 inbox / notes / .trash（或指定的顶层目录）下的 .md 文件。
-func (s *Store) walkDir(top string, fn func(id, absPath string, info fs.FileInfo)) error {
-	root := filepath.Join(s.Root, top)
-	if _, err := os.Stat(root); err != nil {
-		return nil
-	}
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if path != root && strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".md") {
-			return nil
-		}
-		rel, err := filepath.Rel(s.Root, path)
-		if err != nil {
-			return nil
-		}
-		id := filepath.ToSlash(rel)
-		if top == TrashDirName {
-			id = strings.TrimPrefix(id, TrashDirName+"/")
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		fn(id, path, info)
-		return nil
-	})
-}
-
-// AllDirs 返回磁盘上 inbox / notes 下的全部目录路径（排序，inbox 在前）。
+// AllDirs 按 manifest 的先序（inbox 先，其次 notes）返回全部目录路径；同一层按自定义顺序。
 func (s *Store) AllDirs() []string {
-	set := map[string]bool{}
-	for _, top := range []string{"inbox", "notes"} {
-		root := filepath.Join(s.Root, top)
-		filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			if d.IsDir() {
-				if path != root && strings.HasPrefix(d.Name(), ".") {
-					return filepath.SkipDir
-				}
-				rel, err := filepath.Rel(s.Root, path)
-				if err == nil {
-					set[filepath.ToSlash(rel)] = true
-				}
-			}
-			return nil
-		})
-	}
-	out := make([]string, 0, len(set))
-	for d := range set {
-		out = append(out, d)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i] == "inbox" {
-			return true
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0)
+	visited := map[string]bool{}
+	var walk func(f string)
+	walk = func(f string) {
+		if visited[f] {
+			return
 		}
-		if out[j] == "inbox" {
-			return false
+		visited[f] = true
+		e, ok := s.mf.Folders[f]
+		if !ok {
+			return
 		}
-		return out[i] < out[j]
-	})
+		out = append(out, f)
+		for _, c := range e.Dirs {
+			if dirOf(c) == f {
+				walk(c)
+			}
+		}
+	}
+	walk("inbox")
+	walk("notes")
+	// 保险：理论上所有目录都可达，不可达的也按名字列出
+	rest := make([]string, 0)
+	for f := range s.mf.Folders {
+		if !visited[f] {
+			rest = append(rest, f)
+		}
+	}
+	sort.Strings(rest)
+	for _, f := range rest {
+		walk(f)
+	}
 	return out
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { allDirPaths, moveCurrentTo, openDirInput, state } from '../state'
-import { baseOf, dirOf } from '../lib/utils'
+import { baseOf } from '../lib/utils'
 
 const popRef = ref<HTMLElement | null>(null)
 const pos = reactive({ left: 0, top: 0 })
@@ -10,7 +10,7 @@ const dirs = computed(() => allDirPaths(state.roots))
 const currentDir = computed(() => {
   const n = state.note
   if (!n) return ''
-  return n.draft ? n.dir || state.prefs.dir || 'inbox' : dirOf(n.id)
+  return n.dir || state.prefs.dir || 'inbox'
 })
 
 watch(

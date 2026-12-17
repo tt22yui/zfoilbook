@@ -12,7 +12,7 @@ import {
   type EditorApi,
 } from '../state'
 import { renderDoc } from '../lib/markdown'
-import { dirOf, fullTime, words } from '../lib/utils'
+import { fullTime, words } from '../lib/utils'
 import { runAction, type MdAction } from './editor/commands'
 
 const mountRef = ref<HTMLElement | null>(null)
@@ -26,7 +26,7 @@ const showEditor = computed(() => state.view === 'editor' && !!state.note)
 const currentDir = computed(() => {
   const n = state.note
   if (!n) return ''
-  return n.draft ? n.dir || state.prefs.dir || 'inbox' : dirOf(n.id)
+  return n.dir || state.prefs.dir || 'inbox'
 })
 const metaCreated = computed(() => (state.note ? fullTime(state.note.created) : '—'))
 const metaWords = computed(() => (state.note ? words(state.note.content) : 0))

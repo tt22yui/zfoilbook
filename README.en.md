@@ -24,7 +24,7 @@ it with `git` whenever you like, or open it directly in Obsidian or VSCode.
 
 - [x] Open and write; auto-saves every 5 minutes (1/5/10/30 configurable), and saves immediately when you leave, switch away, or press `Ctrl+S`
 - [x] **The first line is the title** — no separate title field (title = first non-empty line of the body with Markdown stripped)
-- [x] Hierarchical directory tree on the left; the tree path mirrors the directory on disk
+- [x] Hierarchical directory tree on the left with drag-and-drop reordering and moving (notes and folders)
 - [x] Empty notes are never written to disk (dropped when you switch away)
 - [x] Deleted notes go to the trash and stay recoverable for 30 days
 - [x] `#tag` parsing and filtering
@@ -71,10 +71,10 @@ End-to-end acceptance: start the server pointed at a temporary data directory, t
 
 ```
 /data
-├── inbox/          quick notes land here by default
-├── notes/          main area; create nested directories freely
+├── notes/          every note, stored flat as <snowflake-id>.md
+├── dirs.json       folder tree, folder/note order, and trash ownership
 ├── attachments/    images
-├── .trash/         trash, purged automatically after 30 days
+├── .trash/         trash (<snowflake-id>.md), purged automatically after 30 days
 └── .index.db       FTS5 index; safe to delete and rebuild
 ```
 
@@ -85,8 +85,8 @@ End-to-end acceptance: start the server pointed at a temporary data directory, t
 
 > Editor round-trips are normalized by Lute (consecutive blank lines collapsed, tables
 > re-flowed, trailing newline added, hard line breaks made with trailing spaces are lost). Leave
-> a blank line between paragraphs. Notes are plain Markdown — the `.md` file is the single source
-> of truth.
+> a blank line between paragraphs. Every note's body is a plain Markdown `.md` file; the folder
+> tree and custom order live in `dirs.json` (rebuilt from notes on startup if missing or corrupt).
 
 ## License
 

@@ -1,5 +1,7 @@
 export interface NoteMeta {
   id: string
+  /** manifest 里所属的目录路径，如 inbox / notes/技术 */
+  dir: string
   title: string
   tags: string[]
   created: string
@@ -10,6 +12,8 @@ export interface NoteMeta {
 
 export interface Note {
   id: string
+  /** 所属目录路径（草稿态是目标目录） */
+  dir: string
   content: string
   tags: string[]
   created: string
@@ -17,8 +21,6 @@ export interface Note {
   deletedAt?: string
   /** 仅前端本地草稿使用：尚未落盘 */
   draft?: boolean
-  /** 草稿的目标目录 */
-  dir?: string
 }
 
 export interface TreeNode {

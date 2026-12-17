@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 import { api } from './api'
 import type { Note, Prefs, TagCount, TrashItem, TreeNode } from './types'
-import { dirOf, hhmm } from './lib/utils'
+import { hhmm } from './lib/utils'
 
 export interface EditorApi {
   getValue(): string
@@ -316,9 +316,10 @@ export async function openNote(id: string, initial = false) {
   state.selected = id
   state.view = 'editor'
   state.preview = false
-  state.prefs.dir = dirOf(id)
+  const dir = n.dir || 'inbox'
+  state.prefs.dir = dir
   state.prefs.selected = id
-  expandPath(dirOf(id))
+  expandPath(dir)
   setSaved(n.updated)
   state.docVersion++
   persistPrefs()
@@ -351,7 +352,7 @@ export async function commit(keepalive = false) {
       state.note = { ...created, draft: false, content }
       state.selected = created.id
       state.prefs.selected = created.id
-      state.prefs.dir = dirOf(created.id)
+      state.prefs.dir = created.dir || targetDir
       setSaved(new Date(created.updated))
       persistPrefs()
       await Promise.all([refreshTree(), refreshTags()])
@@ -478,9 +479,9 @@ export function backFromTrash() {
 
 export async function restoreTrash(id: string) {
   try {
-    await api.restore(id)
+    const n = await api.restore(id)
     await Promise.all([refreshTree(), refreshTags(), refreshTrash()])
-    toast('已恢复到 ' + dirOf(id))
+    toast('已恢复到 ' + (n.dir || 'inbox'))
   } catch (e: any) {
     toast('恢复失败：' + (e?.message || e))
   }
@@ -539,17 +540,74 @@ export async function moveCurrentTo(dir: string) {
     if (state.dirty || hasPendingEdit()) {
       await commit()
     }
-    const moved = await api.moveNote(n.id, dir)
+    const moved = await api.moveNote(n.id, dir, 0)
     state.note = { ...moved, draft: false }
     state.selected = moved.id
     state.prefs.selected = moved.id
-    state.prefs.dir = dir
-    expandPath(dir)
+    state.prefs.dir = moved.dir || dir
+    expandPath(moved.dir || dir)
     persistPrefs()
     await refreshTree()
-    toast('已移到 ' + dir)
+    toast('已移到 ' + (moved.dir || dir))
   } catch (e: any) {
     toast('移动失败：' + (e?.message || e))
+  }
+}
+
+/* ---------------- 目录树拖拽排序 ---------------- */
+
+/** 过滤状态下目录树只是子集，顺序没有意义：此时禁用拖动 */
+export function canReorder(): boolean {
+  return !state.prefs.tag && !state.railSearch.trim()
+}
+
+function mapDirPrefix(p: string, from: string, to: string): string {
+  if (p === from) return to
+  if (p.startsWith(from + '/')) return to + p.slice(from.length)
+  return p
+}
+
+/** 拖动笔记到目标目录的指定位置（index 为移除自身后的下标，由调用方算好） */
+export async function moveNoteTo(id: string, dir: string, index: number) {
+  try {
+    if (state.dirty || hasPendingEdit()) await commit()
+    const moved = await api.moveNote(id, dir, index)
+    if (state.note && state.note.id === id) {
+      state.note.dir = moved.dir
+      if (state.selected === id) state.prefs.dir = moved.dir
+      persistPrefs()
+    }
+    expandPath(dir)
+    await refreshTree()
+  } catch (e: any) {
+    toast('移动失败：' + (e?.message || e))
+    await refreshTree().catch(() => {})
+  }
+}
+
+/** 拖动目录到目标父目录的指定位置（同父即重排；index 为移除自身后的下标） */
+export async function moveDirTo(path: string, parent: string, index: number) {
+  try {
+    // 目录拖动前先把当前编辑内容落盘，避免之后刷新树时状态错位
+    if (state.dirty || hasPendingEdit()) await commit()
+    const res = await api.moveDir(path, parent, index)
+    const np = res.path || path
+    if (np !== path) {
+      state.prefs.dir = mapDirPrefix(state.prefs.dir, path, np)
+      if (state.note && state.note.dir) state.note.dir = mapDirPrefix(state.note.dir, path, np)
+      const next: Record<string, boolean> = {}
+      Object.keys(state.prefs.collapsed).forEach((k) => {
+        next[mapDirPrefix(k, path, np)] = state.prefs.collapsed[k]
+      })
+      state.prefs.collapsed = next
+      expandPath(np)
+      persistPrefs()
+    }
+    expandPath(parent)
+    await refreshTree()
+  } catch (e: any) {
+    toast('移动目录失败：' + (e?.message || e))
+    await refreshTree().catch(() => {})
   }
 }
 

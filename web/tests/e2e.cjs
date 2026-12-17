@@ -12,6 +12,7 @@
  * 覆盖：启动无报错、10 按钮 × 选区三态、选区不丢、撤销、预览态隐藏工具条、
  * 保存三态与顶栏不跳、空稿不落盘、保存后 GET 文本 === 编辑器输出、
  * 粘贴图片上传、回收站删除/恢复/彻底删除、主题持久化、目录新建/移动、
+ * 目录树拖拽排序（笔记重排、跨目录、目录跨父移动）、
  * 命令面板搜索、离开页面时落盘。
  */
 const { chromium } = require('playwright-core');
@@ -109,6 +110,26 @@ async function saveAndGet(page, id) {
   await page.keyboard.press('Control+s');
   await page.waitForTimeout(800);
   return page.evaluate(async (id) => (await (await fetch('/api/notes/' + id)).json()).content, id);
+}
+
+/** 模拟一次 HTML5 拖放（pos: before / after / into），拖拽状态由组件里的 dragstart/dragover/drop 处理 */
+async function synthDrag(page, fromSel, toSel, pos) {
+  await page.evaluate(
+    ({ fromSel, toSel, pos }) => {
+      const from = document.querySelector(fromSel);
+      const to = document.querySelector(toSel);
+      if (!from || !to) throw new Error('missing drag element ' + fromSel + ' / ' + toSel);
+      const dt = new DataTransfer();
+      from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      const r = to.getBoundingClientRect();
+      const y = pos === 'before' ? r.top + 3 : pos === 'after' ? r.bottom - 3 : r.top + r.height / 2;
+      to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientY: y, dataTransfer: dt }));
+      to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientY: y, dataTransfer: dt }));
+      from.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    },
+    { fromSel, toSel, pos }
+  );
+  await page.waitForTimeout(650);
 }
 
 async function toolbarCase(page, noteId, name, { from, to, action, again, type, undo, expect }) {
@@ -471,13 +492,72 @@ async function main() {
   await page.waitForTimeout(300);
   await page.click('#dirPop .pop-item[data-dir="inbox/测试目录/子"]');
   await page.waitForTimeout(800);
-  const movedId = 'inbox/测试目录/子/' + noteId.split('/').pop();
-  const stOld = await page.evaluate(async (id) => (await fetch('/api/notes/' + id)).status, noteId);
-  const stNew = await page.evaluate(async (id) => (await fetch('/api/notes/' + id)).status, movedId);
-  check('移动笔记后 id 跟随目录', stNew === 200 && stOld === 404, { stOld, stNew, movedId });
-  errors.length = 0; // 上面故意探测了移动前旧 id 的 404
-  await page.evaluate((id) => fetch('/api/notes/move', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, dir: 'inbox' }) }), movedId);
+  const stSame = await page.evaluate(async (id) => (await fetch('/api/notes/' + id)).status, noteId);
+  const movedNote = await page.evaluate(async (id) => (await fetch('/api/notes/' + id)).json(), noteId);
+  check(
+    '移动笔记后 id 不变、dir 跟随目录',
+    stSame === 200 && movedNote.dir === 'inbox/测试目录/子',
+    { stSame, dir: movedNote.dir }
+  );
+  await page.evaluate(
+    (id) =>
+      fetch('/api/notes/move', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, dir: 'inbox', index: 0 }),
+      }),
+    noteId
+  );
   await page.evaluate(async (id) => fetch('/api/notes/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: '第一段文字\n\n第二段文字\n', tags: [] }) }), noteId);
+
+  console.log('\n[10b] 目录树拖拽排序');
+  const dragIds = await page.evaluate(async () => {
+    const mk = async (content) => {
+      const r = await fetch('/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dir: 'inbox', content, tags: [] }),
+      });
+      return (await r.json()).id;
+    };
+    return { a: await mk('拖拽甲\n'), b: await mk('拖拽乙\n') };
+  });
+  // 新笔记落顶部：顺序 [乙, 甲]
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(600);
+  const inboxIds = () =>
+    page.evaluate(async () => {
+      const roots = (await (await fetch('/api/tree')).json()).roots;
+      return roots.find((r) => r.path === 'inbox').notes.map((n) => n.id);
+    });
+  let order = await inboxIds();
+  check('新笔记落在目录顶部', order[0] === dragIds.b && order[1] === dragIds.a, order);
+  // 把「甲」拖到「乙」上半部分 → 甲排到乙前面
+  await synthDrag(page, `.tree-note[data-id="${dragIds.a}"]`, `.tree-note[data-id="${dragIds.b}"]`, 'before');
+  order = await inboxIds();
+  check('拖拽笔记同目录重排', order[0] === dragIds.a && order[1] === dragIds.b, order);
+  // 把「甲」拖进 测试目录/子（拖到目录行中部）
+  await synthDrag(page, `.tree-note[data-id="${dragIds.a}"]`, `.tree-dir[data-dir="inbox/测试目录/子"]`, 'into');
+  const afterDrop = await page.evaluate(async (id) => (await fetch('/api/notes/' + id)).json(), dragIds.a);
+  check('拖拽笔记跨目录移动', afterDrop.dir === 'inbox/测试目录/子', afterDrop.dir);
+  // 把子目录拖到 notes 顶层（跨父移动）
+  await synthDrag(page, `.tree-dir[data-dir="inbox/测试目录/子"]`, `.tree-dir[data-dir="notes"]`, 'into');
+  const dirMoved = await page.evaluate(async () => {
+    const roots = (await (await fetch('/api/tree')).json()).roots;
+    const notesRoot = roots.find((r) => r.path === 'notes');
+    return notesRoot.dirs.map((d) => d.path);
+  });
+  check('拖拽目录跨父移动', dirMoved.includes('notes/子'), dirMoved);
+  // 清理拖拽测试数据，不影响后续用例
+  await page.evaluate(
+    async ({ a, b }) => {
+      await fetch('/api/notes/' + a, { method: 'DELETE' });
+      await fetch('/api/notes/' + b, { method: 'DELETE' });
+    },
+    dragIds
+  );
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(500);
 
   console.log('\n[11] 命令面板');
   await resetAndOpen(page, noteId, '# 搜索关键词ZZ\n\n正文\n');

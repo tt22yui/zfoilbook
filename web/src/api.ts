@@ -55,11 +55,14 @@ export const api = {
   async deleteNote(id: string) {
     return req<{ ok: boolean; note: NoteMeta }>('DELETE', `/api/notes/${encId(id)}`)
   },
-  async moveNote(id: string, dir: string) {
-    return req<Note>('POST', '/api/notes/move', { id, dir })
+  async moveNote(id: string, dir: string, index = 0) {
+    return req<Note>('POST', '/api/notes/move', { id, dir, index })
   },
   async createDir(path: string) {
     return req<{ path: string }>('POST', '/api/dirs', { path })
+  },
+  async moveDir(path: string, parent: string, index = 0) {
+    return req<{ path: string }>('POST', '/api/dirs/move', { path, parent, index })
   },
   async listNotes(params: { dir?: string; tag?: string; limit?: number } = {}) {
     const qs = new URLSearchParams()

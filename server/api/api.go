@@ -40,6 +40,7 @@ func New(s *store.Store, dist fs.FS) http.Handler {
 		r.Put("/notes/*", h.updateNote)
 		r.Delete("/notes/*", h.deleteNote)
 		r.Post("/dirs", h.createDir)
+		r.Post("/dirs/move", h.moveDir)
 		r.Put("/dirs/*", h.renameDir)
 		r.Get("/trash", h.listTrash)
 		r.Post("/trash/restore", h.restoreTrash)
@@ -203,7 +204,7 @@ func (h *handler) listNotes(w http.ResponseWriter, r *http.Request) {
 	all := h.s.AllNoteMeta()
 	filtered := make([]store.NoteMeta, 0, len(all))
 	for _, m := range all {
-		if dir != "" && m.ID != dir && !strings.HasPrefix(m.ID, dir+"/") {
+		if dir != "" && m.Dir != dir && !strings.HasPrefix(m.Dir, dir+"/") {
 			continue
 		}
 		if tag != "" {
@@ -299,19 +300,38 @@ func (h *handler) deleteNote(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) moveNote(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID  string `json:"id"`
-		Dir string `json:"dir"`
+		ID    string `json:"id"`
+		Dir   string `json:"dir"`
+		Index int    `json:"index"`
 	}
 	if err := readJSON(r, 1<<20, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	n, err := h.s.MoveNote(req.ID, req.Dir)
+	n, err := h.s.MoveNote(req.ID, req.Dir, req.Index)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, n)
+}
+
+func (h *handler) moveDir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path   string `json:"path"`
+		Parent string `json:"parent"`
+		Index  int    `json:"index"`
+	}
+	if err := readJSON(r, 1<<20, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	newPath, err := h.s.MoveDir(req.Path, req.Parent, req.Index)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": newPath})
 }
 
 func (h *handler) createDir(w http.ResponseWriter, r *http.Request) {

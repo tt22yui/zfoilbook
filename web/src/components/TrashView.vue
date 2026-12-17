@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { destroyTrash, restoreTrash, state } from '../state'
-import { dirOf, fullTime } from '../lib/utils'
+import { fullTime } from '../lib/utils'
 
 const items = computed(() =>
   state.trash.slice().sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''))
@@ -35,7 +35,7 @@ function restore(id: string) {
           <div class="info">
             <div class="t">{{ t.title || '无标题' }}</div>
             <div class="m">
-              <span>{{ dirOf(t.id) }}</span>
+              <span>{{ t.dir || 'inbox' }}</span>
               <span>删除于 {{ fullTime(t.deletedAt || '') }}</span>
               <span>{{ t.words }} 字</span>
             </div>

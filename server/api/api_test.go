@@ -101,8 +101,9 @@ func TestNotesAPI(t *testing.T) {
 		t.Fatalf("create = %d %v", code, out)
 	}
 	id, _ := out["id"].(string)
-	if id == "" || !strings.HasPrefix(id, "notes/技术/") {
-		t.Fatalf("id = %q", id)
+	dir, _ := out["dir"].(string)
+	if id == "" || strings.Contains(id, "/") || dir != "notes/技术" {
+		t.Fatalf("id = %q dir = %q", id, dir)
 	}
 
 	// 读单篇
@@ -117,10 +118,14 @@ func TestNotesAPI(t *testing.T) {
 		t.Fatalf("update = %d %v", code, out)
 	}
 
-	// 不存在的笔记 404
-	code, out = doJSON(t, "GET", srv.URL+"/api/notes/inbox/none.md", nil)
+	// 不存在的笔记 404 / 非法 id 400
+	code, out = doJSON(t, "GET", srv.URL+"/api/notes/zzzz9999", nil)
 	if code != 404 || errCode(out) != "not_found" {
 		t.Fatalf("404 = %d %v", code, out)
+	}
+	code, out = doJSON(t, "GET", srv.URL+"/api/notes/inbox/none.md", nil)
+	if code != 400 || errCode(out) != "invalid_id" {
+		t.Fatalf("invalid id = %d %v", code, out)
 	}
 
 	// 树
@@ -184,12 +189,37 @@ func TestDirsMoveUIUpload(t *testing.T) {
 		t.Fatalf("bad dir = %d", code)
 	}
 
-	// 新建笔记并移动
+	// 新建笔记并移动（id 不变，dir 改变，可指定 index）
 	_, out = doJSON(t, "POST", srv.URL+"/api/notes", map[string]any{"dir": "inbox", "content": "移动测试\n正文"})
 	id := out["id"].(string)
-	code, out = doJSON(t, "POST", srv.URL+"/api/notes/move", map[string]any{"id": id, "dir": "notes/产品/规划"})
-	if code != 200 || !strings.HasPrefix(out["id"].(string), "notes/产品/规划/") {
+	code, out = doJSON(t, "POST", srv.URL+"/api/notes/move", map[string]any{"id": id, "dir": "notes/产品/规划", "index": 0})
+	if code != 200 || out["id"].(string) != id || out["dir"].(string) != "notes/产品/规划" {
 		t.Fatalf("move = %d %v", code, out)
+	}
+	// 目录移动 / 重排
+	code, _ = doJSON(t, "POST", srv.URL+"/api/dirs", map[string]any{"path": "notes/产品/路线"})
+	if code != 201 {
+		t.Fatalf("create second dir = %d", code)
+	}
+	// 把子目录提到 notes 顶层（跨父移动）
+	code, out = doJSON(t, "POST", srv.URL+"/api/dirs/move", map[string]any{"path": "notes/产品/路线", "parent": "notes", "index": 0})
+	if code != 200 || out["path"] != "notes/路线" {
+		t.Fatalf("dir cross-parent move = %d %v", code, out)
+	}
+	// 再移动到 notes/产品/规划 下
+	code, out = doJSON(t, "POST", srv.URL+"/api/dirs/move", map[string]any{"path": "notes/路线", "parent": "notes/产品/规划", "index": 0})
+	if code != 200 || out["path"] != "notes/产品/规划/路线" {
+		t.Fatalf("dir move = %d %v", code, out)
+	}
+	// 目录重命名
+	code, out = doJSON(t, "PUT", srv.URL+"/api/dirs/notes/产品/规划", map[string]any{"to": "notes/产品/计划"})
+	if code != 200 || out["path"] != "notes/产品/计划" {
+		t.Fatalf("dir rename = %d %v", code, out)
+	}
+	// 笔记跟随目录改名
+	code, out = doJSON(t, "GET", srv.URL+"/api/notes/"+id, nil)
+	if code != 200 || out["dir"] != "notes/产品/计划" {
+		t.Fatalf("note dir after rename = %d %v", code, out)
 	}
 
 	// UI 偏好

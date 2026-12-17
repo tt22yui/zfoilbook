@@ -77,7 +77,7 @@ async function load(q: string) {
         type: 'note',
         icon: 'file',
         title: hit.title || '无标题',
-        sub: (hit.dir || '') + ' · ' + when(hit.updated),
+        sub: (hit.dir || 'inbox') + ' · ' + when(hit.updated),
         run: () => openNoteSafe(hit.id),
       })
     })
@@ -116,7 +116,7 @@ async function load(q: string) {
         type: 'note',
         icon: 'file',
         title: n.title || '无标题',
-        sub: (n.id.includes('/') ? n.id.slice(0, n.id.lastIndexOf('/')) : '') + ' · ' + when(n.updated),
+        sub: (n.dir || 'inbox') + ' · ' + when(n.updated),
         run: () => openNoteSafe(n.id),
       })
     })

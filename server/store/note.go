@@ -6,9 +6,10 @@ import (
 	"time"
 )
 
-// NoteMeta 是列表 / 目录树里用的轻量信息（不含正文）。
+// NoteMeta 是列表 / 目录树里用的轻量信息（不含正文）。Dir 是 manifest 里笔记所属的目录。
 type NoteMeta struct {
 	ID        string     `json:"id"`
+	Dir       string     `json:"dir"`
 	Title     string     `json:"title"`
 	Tags      []string   `json:"tags"`
 	Created   time.Time  `json:"created"`
@@ -17,9 +18,10 @@ type NoteMeta struct {
 	Words     int        `json:"words"`
 }
 
-// Note 是单篇笔记的完整内容。Content 不含 front matter。
+// Note 是单篇笔记的完整内容。Content 不含 front matter，Dir 是 manifest 里所属目录。
 type Note struct {
 	ID        string     `json:"id"`
+	Dir       string     `json:"dir"`
 	Content   string     `json:"content"`
 	Tags      []string   `json:"tags"`
 	Created   time.Time  `json:"created"`
@@ -31,6 +33,7 @@ type Note struct {
 func (n *Note) Meta() NoteMeta {
 	return NoteMeta{
 		ID:        n.ID,
+		Dir:       n.Dir,
 		Title:     TitleOf(n.Content),
 		Tags:      n.Tags,
 		Created:   n.Created,

@@ -9,7 +9,6 @@ import {
   toast,
   togglePreview,
 } from '../state'
-import { dirOf } from '../lib/utils'
 import EditorToolbar from './EditorToolbar.vue'
 import type { MdAction } from './editor/commands'
 
@@ -19,7 +18,7 @@ const crumbPath = computed(() => {
   if (state.view === 'trash') return '回收站'
   const n = state.note
   if (!n) return ''
-  return n.draft ? n.dir || state.prefs.dir || 'inbox' : dirOf(n.id)
+  return n.dir || state.prefs.dir || 'inbox'
 })
 const saveTitle = computed(() => `每 ${state.prefs.autosaveMin} 分钟自动保存，离开本页时立即保存`)
 

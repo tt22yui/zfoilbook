@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -124,28 +123,37 @@ func (s *Store) indexNote(n *Note, modTime time.Time) error {
 	return s.idx.upsert(n, modTime.UnixNano())
 }
 
-// syncIndex 以磁盘为准全量对账：mtime 变了的重建，消失的清掉。
-func (s *Store) syncIndex() error {
+// syncIndexLocked 以磁盘为准全量对账（扫描扁平的 /data/notes）：mtime 变了的重建，消失的清掉。
+func (s *Store) syncIndexLocked() error {
 	known := s.idx.indexedMtimes()
 	seen := map[string]bool{}
 	var firstErr error
-	for _, top := range []string{"inbox", "notes"} {
-		err := s.walkDir(top, func(id string, path string, info fs.FileInfo) {
-			seen[id] = true
-			if m, ok := known[id]; ok && m == info.ModTime().UnixNano() {
-				return
+	entries, err := os.ReadDir(filepath.Join(s.Root, NotesDirName))
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+				continue
 			}
-			raw, err := os.ReadFile(path)
+			id := strings.TrimSuffix(e.Name(), ".md")
+			if !isSnowID(id) {
+				continue
+			}
+			seen[id] = true
+			info, err := e.Info()
 			if err != nil {
-				return
+				continue
+			}
+			if m, ok := known[id]; ok && m == info.ModTime().UnixNano() {
+				continue
+			}
+			raw, err := os.ReadFile(s.notePath(id))
+			if err != nil {
+				continue
 			}
 			n := parseFile(id, raw, info.ModTime())
 			if err := s.idx.upsert(n, info.ModTime().UnixNano()); err != nil && firstErr == nil {
 				firstErr = err
 			}
-		})
-		if err != nil && firstErr == nil {
-			firstErr = err
 		}
 	}
 	for id := range known {
@@ -169,7 +177,7 @@ func (s *Store) Reindex() error {
 		return err
 	}
 	x.mu.Unlock()
-	return s.syncIndex()
+	return s.syncIndexLocked()
 }
 
 // SearchHit 是搜索结果。
@@ -179,6 +187,16 @@ type SearchHit struct {
 	Dir     string    `json:"dir"`
 	Updated time.Time `json:"updated"`
 	Snippet string    `json:"snippet"`
+}
+
+// folderOf 返回笔记所在目录（带读锁，找不到兜底 inbox）。
+func (s *Store) folderOf(id string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.mf == nil {
+		return "inbox"
+	}
+	return s.mf.folderFor(id)
 }
 
 // Search 用 FTS5 搜索；查询短于 3 字符时退回 LIKE（trigram 索引匹配不了 1~2 字）。
@@ -206,7 +224,7 @@ func (s *Store) Search(q string, limit int) ([]SearchHit, error) {
 					continue
 				}
 				t, _ := time.Parse(time.RFC3339, updated)
-				out = append(out, SearchHit{ID: id, Title: title, Dir: dirOf(id), Updated: t, Snippet: snippet})
+				out = append(out, SearchHit{ID: id, Title: title, Dir: s.folderOf(id), Updated: t, Snippet: snippet})
 			}
 			if len(out) > 0 {
 				return out, nil
@@ -228,27 +246,48 @@ func (s *Store) Search(q string, limit int) ([]SearchHit, error) {
 			continue
 		}
 		t, _ := time.Parse(time.RFC3339, updated)
-		out = append(out, SearchHit{ID: id, Title: title, Dir: dirOf(id), Updated: t, Snippet: ""})
+		out = append(out, SearchHit{ID: id, Title: title, Dir: s.folderOf(id), Updated: t, Snippet: ""})
 	}
 	return out, nil
 }
 
 /* ---------------- list / tree / tags ---------------- */
 
-// AllNoteMeta 返回 inbox / notes 下全部笔记的元信息（按 updated 倒序）。
+// AllNoteMeta 返回全部笔记的元信息（按 updated 倒序），Dir 取 manifest 里的目录。
 func (s *Store) AllNoteMeta() []NoteMeta {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := make([]NoteMeta, 0)
-	for _, top := range []string{"inbox", "notes"} {
-		_ = s.walkDir(top, func(id string, path string, info fs.FileInfo) {
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				return
-			}
-			n := parseFile(id, raw, info.ModTime())
-			out = append(out, n.Meta())
-		})
+	entries, err := os.ReadDir(filepath.Join(s.Root, NotesDirName))
+	if err != nil {
+		return out
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Updated.After(out[j].Updated) })
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), ".md")
+		if !isSnowID(id) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		raw, err := os.ReadFile(s.notePath(id))
+		if err != nil {
+			continue
+		}
+		n := parseFile(id, raw, info.ModTime())
+		n.Dir = s.mf.folderFor(id)
+		out = append(out, n.Meta())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Updated.Equal(out[j].Updated) {
+			return out[i].Updated.After(out[j].Updated)
+		}
+		return out[i].ID > out[j].ID
+	})
 	return out
 }
 
@@ -261,13 +300,13 @@ type TreeNode struct {
 	Notes []NoteMeta  `json:"notes"`
 }
 
-// BuildTree 按磁盘目录 + 过滤后的笔记构建目录树。
+// BuildTree 按 manifest 的目录树与自定义顺序构建左侧目录树（顶层固定为 inbox、notes）。
 // tag / q 为空时不过滤；过滤后仍保留目录结构，计数为命中的笔记数。
 func (s *Store) BuildTree(tag, q string) []*TreeNode {
 	metas := s.AllNoteMeta()
 	tag = strings.TrimSpace(strings.TrimPrefix(tag, "#"))
 	q = strings.ToLower(strings.TrimSpace(q))
-	filtered := make([]NoteMeta, 0, len(metas))
+	byID := make(map[string]NoteMeta, len(metas))
 	for _, m := range metas {
 		if tag != "" {
 			ok := false
@@ -283,7 +322,7 @@ func (s *Store) BuildTree(tag, q string) []*TreeNode {
 		}
 		if q != "" {
 			if !strings.Contains(strings.ToLower(m.Title), q) {
-				// 标题没命中时，需要全文才能判断——交给 Search 的索引
+				// 标题没命中时，需要全文才能判断——交给索引
 				hit := false
 				rows, err := s.idx.db.Query(`SELECT 1 FROM note_cache WHERE id = ? AND (body LIKE ? OR tags LIKE ?) LIMIT 1`,
 					m.ID, "%"+q+"%", "%"+q+"%")
@@ -296,76 +335,40 @@ func (s *Store) BuildTree(tag, q string) []*TreeNode {
 				}
 			}
 		}
-		filtered = append(filtered, m)
+		byID[m.ID] = m
 	}
 
-	// 目录集合：磁盘目录 + 笔记所在目录
-	dirSet := map[string]bool{}
-	for _, d := range s.AllDirs() {
-		dirSet[d] = true
-	}
-	for _, m := range filtered {
-		dirSet[dirOf(m.ID)] = true
-	}
-	// 补全所有祖先目录
-	var ensure func(d string)
-	ensure = func(d string) {
-		if d == "" || dirSet[d] {
-			return
-		}
-		dirSet[d] = true
-		ensure(dirOf(d))
-	}
-	for d := range dirSet {
-		ensure(d)
-	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
-	nodes := map[string]*TreeNode{}
-	for d := range dirSet {
-		nodes[d] = &TreeNode{Path: d, Name: baseOf(d), Dirs: []*TreeNode{}, Notes: []NoteMeta{}}
-	}
-	for _, m := range filtered {
-		d := dirOf(m.ID)
-		if nodes[d] != nil {
-			nodes[d].Notes = append(nodes[d].Notes, m)
+	var build func(path string) *TreeNode
+	build = func(path string) *TreeNode {
+		e, ok := s.mf.Folders[path]
+		if !ok {
+			return nil
 		}
-	}
-	for d, node := range nodes {
-		parent := dirOf(d)
-		if p := nodes[parent]; p != nil {
-			p.Dirs = append(p.Dirs, node)
-		}
-	}
-	var sortNodes func(list []*TreeNode)
-	sortNodes = func(list []*TreeNode) {
-		sort.Slice(list, func(i, j int) bool {
-			if list[i].Path == "inbox" {
-				return true
+		node := &TreeNode{Path: path, Name: baseOf(path), Dirs: []*TreeNode{}, Notes: []NoteMeta{}}
+		for _, id := range e.Notes {
+			if m, ok := byID[id]; ok {
+				node.Notes = append(node.Notes, m)
 			}
-			if list[j].Path == "inbox" {
-				return false
+		}
+		for _, c := range e.Dirs {
+			if dirOf(c) != path {
+				continue
 			}
-			return list[i].Name < list[j].Name
-		})
-		for _, n := range list {
-			sort.Slice(n.Notes, func(i, j int) bool { return n.Notes[i].Updated.After(n.Notes[j].Updated) })
-			sortNodes(n.Dirs)
+			if child := build(c); child != nil {
+				node.Dirs = append(node.Dirs, child)
+			}
 		}
+		return node
 	}
-	roots := make([]*TreeNode, 0)
-	for d, node := range nodes {
-		if dirOf(d) == "" || nodes[dirOf(d)] == nil {
-			roots = append(roots, node)
-		}
-	}
-	// 只保留 inbox / notes 两个顶层
 	top := make([]*TreeNode, 0, 2)
-	for _, r := range roots {
-		if r.Path == "inbox" || r.Path == "notes" {
-			top = append(top, r)
+	for _, r := range []string{"inbox", "notes"} {
+		if n := build(r); n != nil {
+			top = append(top, n)
 		}
 	}
-	sortNodes(top)
 	var count func(n *TreeNode) int
 	count = func(n *TreeNode) int {
 		total := len(n.Notes)
