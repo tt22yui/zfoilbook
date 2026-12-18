@@ -43,7 +43,7 @@ export const state = reactive({
   paletteOpen: false,
   dirPopOpen: false,
   dirInputNonce: 0,
-  version: '0.1.4',
+  version: '0.1.5',
 })
 
 /* ---------------- editor binding ---------------- */
