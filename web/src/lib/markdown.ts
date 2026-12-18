@@ -67,7 +67,8 @@ export function renderMD(src: string): string {
     }
     const h = line.match(/^(#{1,6})\s+(.*)$/)
     if (h) {
-      const lv = Math.min(h[1].length + 1, 4)
+      // 标题最多 5 级（与工具条可选级别一致，6 级按 5 级显示）
+      const lv = Math.min(h[1].length, 5)
       out += `<h${lv}>${inlineMD(h[2])}</h${lv}>`
       i++
       continue
