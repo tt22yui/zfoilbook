@@ -3,8 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Vditor from 'vditor'
 import {
   bindEditor,
+  commit,
+  hasPendingEdit,
   onEditorInput,
   removeTag,
+  resolvedTheme,
   selectTag,
   state,
   toast,
@@ -14,7 +17,7 @@ import {
 import { api as http } from '../api'
 import { renderDoc } from '../lib/markdown'
 import { fullTime, words } from '../lib/utils'
-import { insertImage, runAction, type MdAction } from './editor/commands'
+import { insertImage, runAction, type MdAction, type TableSize } from './editor/commands'
 
 const mountRef = ref<HTMLElement | null>(null)
 const tagInput = ref('')
@@ -41,7 +44,7 @@ function themePair(t: 'dark' | 'light'): ['dark' | 'classic', string] {
 
 function applyTheme() {
   if (!vd || !ready) return
-  const [theme, contentTheme] = themePair(state.prefs.theme)
+  const [theme, contentTheme] = themePair(resolvedTheme())
   vd.setTheme(theme, contentTheme)
 }
 
@@ -74,13 +77,13 @@ const api: EditorApi = {
   focus() {
     if (vd && ready) vd.focus()
   },
-  runAction(kind: string) {
+  runAction(kind: string, arg?: TableSize) {
     // 图片按钮：不再插占位地址，直接唤系统相册/文件选择器，选完即上传插入
     if (kind === 'image') {
       openImagePicker()
       return
     }
-    if (vd && ready) runAction(vd, kind as MdAction)
+    if (vd && ready) runAction(vd, kind as MdAction, arg)
   },
   setTheme(t) {
     if (!vd || !ready) return
@@ -89,10 +92,21 @@ const api: EditorApi = {
   },
 }
 
+function onEditorFocusOut(e: FocusEvent) {
+  if (!ready || !state.note || state.preview) return
+  const root = mountRef.value
+  if (!root) return
+  const next = e.relatedTarget as Node | null
+  if (next && root.contains(next)) return
+  // 光标离开编辑器即落盘一次（不等切窗口/切后台）
+  if (state.dirty || hasPendingEdit()) void commit()
+}
+
 onMounted(() => {
   bindEditor(api)
   if (!mountRef.value) return
-  const theme = state.prefs.theme
+  mountRef.value.addEventListener('focusout', onEditorFocusOut)
+  const theme = resolvedTheme()
   const [vdTheme, contentTheme] = themePair(theme)
   vd = new Vditor(mountRef.value, {
     mode: 'ir',
@@ -187,6 +201,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  mountRef.value?.removeEventListener('focusout', onEditorFocusOut)
   bindEditor(null)
   ready = false
   if (vd) {

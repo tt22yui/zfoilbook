@@ -48,8 +48,10 @@ export interface SearchHit {
   snippet: string
 }
 
+export type ThemePref = 'auto' | 'dark' | 'light'
+
 export interface Prefs {
-  theme: 'dark' | 'light'
+  theme: ThemePref
   autosaveMin: number
   collapsed: Record<string, boolean>
   selected: string | null

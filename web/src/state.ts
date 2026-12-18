@@ -31,7 +31,7 @@ export const state = reactive({
   note: null as Note | null,
   preview: false,
   dirty: false,
-  saveState: 'saved' as 'saved' | 'dirty' | 'empty',
+  saveState: 'saved' as 'saved' | 'dirty' | 'saving' | 'empty',
   saveText: '已保存',
   railOpen: false,
   railSearch: '',
@@ -106,8 +106,28 @@ export function runConfirm() {
 
 /* ---------------- theme / prefs ---------------- */
 
+const darkMQ = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null
+
+/** 把偏好（含 auto）解析成实际生效的深浅色 */
+export function resolvedTheme(): 'dark' | 'light' {
+  const t = state.prefs.theme
+  if (t === 'light' || t === 'dark') return t
+  return darkMQ?.matches ? 'dark' : 'light'
+}
+
 export function applyTheme() {
-  document.documentElement.setAttribute('data-theme', state.prefs.theme)
+  document.documentElement.setAttribute('data-theme', resolvedTheme())
+}
+
+function onSystemThemeChange() {
+  if (state.prefs.theme !== 'auto') return
+  applyTheme()
+  editorApi?.setTheme(resolvedTheme())
+}
+
+if (darkMQ) {
+  if (darkMQ.addEventListener) darkMQ.addEventListener('change', onSystemThemeChange)
+  else if ((darkMQ as any).addListener) (darkMQ as any).addListener(onSystemThemeChange)
 }
 
 export function persistPrefs() {
@@ -123,15 +143,15 @@ export function persistPrefs() {
   }, 250)
 }
 
-export function setTheme(t: 'dark' | 'light') {
+export function setTheme(t: ThemePref) {
   state.prefs.theme = t
   applyTheme()
-  editorApi?.setTheme(t)
+  editorApi?.setTheme(resolvedTheme())
   persistPrefs()
 }
 
 export function toggleTheme() {
-  setTheme(state.prefs.theme === 'dark' ? 'light' : 'dark')
+  setTheme(resolvedTheme() === 'dark' ? 'light' : 'dark')
 }
 
 export function setAutosave(min: number) {
@@ -181,7 +201,7 @@ export async function boot() {
   if (merged.autosaveMin !== 1 && merged.autosaveMin !== 5 && merged.autosaveMin !== 10 && merged.autosaveMin !== 30) {
     merged.autosaveMin = 5
   }
-  if (merged.theme !== 'light' && merged.theme !== 'dark') merged.theme = 'dark'
+  if (merged.theme !== 'light' && merged.theme !== 'dark' && merged.theme !== 'auto') merged.theme = 'dark'
   state.prefs = merged
   applyTheme()
 
@@ -332,7 +352,26 @@ function nextTickFocus() {
   }, 30)
 }
 
+let committing: Promise<void> | null = null
+
 export async function commit(keepalive = false) {
+  // 并发调用（例如失焦保存和切换笔记同时触发）串行化：等正在进行的保存结束，
+  // 若已经落盘就不再重复写（草稿尤其不能重复创建）
+  if (committing) {
+    await committing
+    if (!state.note) return
+    if (!state.dirty && !hasPendingEdit() && !state.note.draft) return
+  }
+  const p = doCommit(keepalive)
+  committing = p
+  try {
+    await p
+  } finally {
+    if (committing === p) committing = null
+  }
+}
+
+async function doCommit(keepalive = false) {
   const n = state.note
   if (!n) return
   if (editorApi) n.content = editorApi.getValue()
@@ -346,6 +385,7 @@ export async function commit(keepalive = false) {
       state.saveText = '空笔记 · 不会保存'
       return
     }
+    state.saveState = 'saving'
     try {
       const targetDir = n.dir || state.prefs.dir || 'inbox'
       const created = await api.createNote(targetDir, content, n.tags || [], keepalive)
@@ -357,11 +397,13 @@ export async function commit(keepalive = false) {
       persistPrefs()
       await Promise.all([refreshTree(), refreshTags()])
     } catch (e: any) {
+      state.saveState = 'dirty'
       toast('保存失败：' + (e?.message || e))
     }
     return
   }
 
+  state.saveState = 'saving'
   try {
     const updated = await api.updateNote(n.id, content, n.tags || [], keepalive)
     n.updated = updated.updated
@@ -370,6 +412,7 @@ export async function commit(keepalive = false) {
     setSaved(new Date(updated.updated))
     await Promise.all([refreshTree(), refreshTags()])
   } catch (e: any) {
+    state.saveState = 'dirty'
     toast('保存失败：' + (e?.message || e))
   }
 }

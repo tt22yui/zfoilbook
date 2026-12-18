@@ -12,6 +12,7 @@ html[data-theme="dark"]{
   --fg:#E9E7E3; --fg-dim:#9AA0A6; --fg-mute:#6B7079;
   --accent:#D9B26A; --accent-soft:rgba(217,178,106,.13); --accent-line:rgba(217,178,106,.34);
   --danger:#E06C60; --ok:#7FBF9A;
+  --ink-on-accent:#1a1408;
   --sel:rgba(217,178,106,.22);
 }
 html[data-theme="light"]{
@@ -19,6 +20,7 @@ html[data-theme="light"]{
   --fg:#17181A; --fg-dim:#5B5F66; --fg-mute:#8A8E95;
   --accent:#8F6326; --accent-soft:rgba(143,99,38,.09); --accent-line:rgba(143,99,38,.28);
   --danger:#B03A2E; --ok:#2F7A55;
+  --ink-on-accent:#fff;
   --sel:rgba(143,99,38,.16);
 }
 *{box-sizing:border-box}
@@ -221,14 +223,33 @@ svg.i{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.6;
 .crumb{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fg-mute);min-width:0}
 .crumb .dot{width:5px;height:5px;border-radius:50%;background:var(--accent);flex:0 0 auto}
 .crumb span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.save-state{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--fg-mute);
-  font-family:var(--font-mono);letter-spacing:.02em;padding:0 8px;white-space:nowrap}
-.save-state .dot{width:6px;height:6px;border-radius:50%;background:var(--fg-mute);transition:background var(--dur)}
-/* 固定宽度：三种状态（保存中 / 已保存 / 空稿提示）宽度不同会让工具条左右跳 */
-#saveText{display:inline-block;min-width:104px;white-space:nowrap}
-.save-state[data-state="dirty"] .dot{background:var(--accent)}
-.save-state[data-state="saved"] .dot{background:var(--ok)}
-.save-state[data-state="empty"] .dot{background:var(--fg-mute)}
+/* 可点击的保存状态按钮（方案 2：描边「✓ 已保存」⇄ 实心金色「保存」） */
+.save-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  height:30px;min-width:90px;padding:0 11px;border-radius:6px;
+  border:1px solid var(--line);background:var(--panel);
+  font-size:12px;color:var(--fg-dim);white-space:nowrap;
+  transition:background var(--dur),color var(--dur),border-color var(--dur),filter var(--dur);
+}
+.save-btn:hover{border-color:var(--fg-mute);color:var(--fg)}
+.save-btn .ic-saved{
+  width:14px;height:14px;flex:0 0 auto;fill:none;stroke:currentColor;
+  stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;color:var(--ok);
+}
+.save-btn .spin{
+  width:11px;height:11px;flex:0 0 auto;border-radius:50%;
+  border:1.6px solid var(--line);border-top-color:var(--accent);
+  animation:spin .7s linear infinite;display:none;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+.save-btn[data-state="dirty"]{background:var(--accent);border-color:var(--accent);color:var(--ink-on-accent);font-weight:600}
+.save-btn[data-state="dirty"]:hover{border-color:var(--accent);color:var(--ink-on-accent);filter:brightness(1.06)}
+.save-btn[data-state="dirty"] .ic-saved{display:none}
+.save-btn[data-state="saving"]{color:var(--fg-mute)}
+.save-btn[data-state="saving"] .ic-saved{display:none}
+.save-btn[data-state="saving"] .spin{display:inline-block}
+.save-btn[data-state="empty"]{color:var(--fg-mute)}
+.save-btn[data-state="empty"] .ic-saved{display:none}
 .actions{display:flex;align-items:center;gap:4px}
 #noteActions{display:flex;align-items:center;gap:4px}
 #noteActions[hidden],.crumb[hidden],#saveState[hidden]{display:none}
@@ -583,8 +604,7 @@ body.view-trash .back-btn{display:inline-flex}
   .editor{padding:20px 20px 120px}
   #bodyInput,.ed-hl,.md{font-size:16px;line-height:1.78}
   .editor-hint{display:none}
-  .save-state[data-state="saved"]{display:none}
-  #saveText{display:inline}
+  .save-btn{min-width:84px;padding:0 8px}
   .topbar{padding:8px 12px;min-height:50px;flex-wrap:wrap;row-gap:2px}
   .crumb{display:none}
   .topbar .grow{display:none}
@@ -596,7 +616,6 @@ body.view-trash .back-btn{display:inline-flex}
   }
   #mdTools::-webkit-scrollbar{height:0}
   .tb{width:32px;height:32px}
-  .save-state{padding:0 6px}
   .overlay{padding:8vh 12px 12px}
   .trash-inner{padding:22px 18px 100px}
   .trash-row{flex-wrap:wrap;gap:6px}

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, reactive, ref, watch } from 'vue'
 import { setAutosave, setTheme, showTrash, state } from '../state'
+import type { ThemePref } from '../types'
 
 const popRef = ref<HTMLElement | null>(null)
 const pos = reactive({ left: 0, top: 0 })
@@ -21,7 +22,7 @@ watch(
   }
 )
 
-function pickTheme(t: 'dark' | 'light') {
+function pickTheme(t: ThemePref) {
   if (state.prefs.theme !== t) setTheme(t)
 }
 
@@ -52,6 +53,15 @@ function goAbout() {
     <div class="set-row">
       <span class="set-k">外观</span>
       <div class="seg" role="group" aria-label="外观主题">
+        <button
+          class="seg-btn"
+          data-theme-val="auto"
+          title="跟随系统深浅色"
+          :aria-pressed="state.prefs.theme === 'auto' ? 'true' : 'false'"
+          @click="pickTheme('auto')"
+        >
+          自动
+        </button>
         <button
           class="seg-btn"
           data-theme-val="dark"
