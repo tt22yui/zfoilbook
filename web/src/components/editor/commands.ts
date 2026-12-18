@@ -1,6 +1,17 @@
 import type Vditor from 'vditor'
 
-export type MdAction = 'bold' | 'italic' | 'head' | 'quote' | 'ul' | 'ol' | 'code' | 'link' | 'image' | 'table'
+export type MdAction =
+  | 'bold' | 'italic' | 'head' | 'quote' | 'ul' | 'ol' | 'code' | 'link' | 'image' | 'table'
+  | 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'paragraph'
+
+/** 表格尺寸（行 × 列），由工具条二级菜单传入 */
+export interface TableSize {
+  rows: number
+  cols: number
+}
+
+/** 表格尺寸上限：菜单网格最多 8×8 */
+export const TABLE_MAX = 8
 
 const WBR = '<wbr>'
 
@@ -233,11 +244,30 @@ function toggleHead(md: string): string {
   return m ? md.slice(m[0].length) : '## ' + md
 }
 
-/** 在当前光标处直接插入一张已上传的图片（![alt](url)），走原生 input 管线以进 undo 栈 / 触发保存 */
+/** 将选中块设为指定级别标题（1~5），level 为 0 表示清除标题 */
+function applyHeading(vd: Vditor, level: number): void {
+  const el = editorEl(vd)
+  const r = currentRange(el)
+  if (!r) return
+  const blocks = selectedBlocks(el, r)
+  if (!blocks.length) return
+  const lv = Math.max(0, Math.min(5, level))
+  const md = blocks
+    .map((b) => {
+      const cur = blockMd(vd, b).replace(/^#{1,6}\s+/, '')
+      return lv > 0 ? '#'.repeat(lv) + ' ' + cur : cur
+    })
+    .join('\n')
+  replaceBlocks(vd, blocks, md + WBR, false)
+}
+
+/** 在当前光标处插入一张已上传的图片（![alt](url)），自动独占一行（拆开所在段落，前后文字保留） */
 export function insertImage(vd: Vditor, url: string, alt = '图片'): boolean {
   if (!vd || !vd.vditor || !vd.vditor.ir) return false
   const el = editorEl(vd)
-  if (!currentRange(el)) {
+  let r = currentRange(el)
+  if (!r) {
+    el.focus()
     const range = document.createRange()
     range.selectNodeContents(el)
     range.collapse(false)
@@ -245,12 +275,64 @@ export function insertImage(vd: Vditor, url: string, alt = '图片'): boolean {
     if (!s) return false
     s.removeAllRanges()
     s.addRange(range)
+    r = range
   }
-  const html = '![' + escHTMLText(alt) + '](' + escHTMLText(url) + ')' + WBR
-  return insertInline(el, html)
+  if (!r.collapsed) r.collapse(false)
+  let block = topBlock(el, r.startContainer)
+  if (!block) {
+    const blocks = topBlocks(el)
+    block = blocks[blocks.length - 1] || null
+  }
+  const imgMd = '![' + escHTMLText(alt) + '](' + escHTMLText(url) + ')'
+  if (!block) {
+    // 空文档：直接插入图片块
+    el.focus()
+    if (!insertInline(el, imgMd + WBR)) return false
+    return true
+  }
+  // 表格内不放图片打断表格：把图片放到表格后面的新段落
+  if (block.tagName === 'TABLE') {
+    replaceBlocks(vd, [block], blockMd(vd, block) + '\n\n' + imgMd + WBR + '\n\n', false)
+    return true
+  }
+  // 在光标处放入临时标记，取整块 Markdown 后按标记切分 → 图片独占一段
+  const MARK = '@@ZFIMG_MARK@@'
+  const marker = document.createTextNode(MARK)
+  const saved = r.cloneRange()
+  try {
+    r.insertNode(marker)
+  } catch {
+    return false
+  }
+  let mdWithMark = ''
+  try {
+    mdWithMark = blockMd(vd, block)
+  } catch {
+    mdWithMark = ''
+  }
+  marker.remove()
+  block.normalize()
+  const sel = window.getSelection()
+  if (sel && saved.startContainer.isConnected) {
+    sel.removeAllRanges()
+    sel.addRange(saved)
+  }
+  const idx = mdWithMark.indexOf(MARK)
+  if (idx < 0) {
+    replaceBlocks(vd, [block], blockMd(vd, block) + '\n\n' + imgMd + WBR + '\n\n', false)
+    return true
+  }
+  const before = mdWithMark.slice(0, idx).replace(/\s+$/, '')
+  const after = mdWithMark.slice(idx + MARK.length).replace(/^\s+/, '')
+  const parts: string[] = []
+  if (before.trim()) parts.push(before)
+  parts.push(imgMd + WBR)
+  if (after.trim()) parts.push(after)
+  replaceBlocks(vd, [block], parts.join('\n\n'), false)
+  return true
 }
 
-export function runAction(vd: Vditor, kind: MdAction): void {
+export function runAction(vd: Vditor, kind: MdAction, arg?: TableSize): void {
   if (!vd || !vd.vditor || !vd.vditor.ir) return
   const el = editorEl(vd)
   const r = currentRange(el)
@@ -271,6 +353,24 @@ export function runAction(vd: Vditor, kind: MdAction): void {
       replaceBlocks(vd, blocks, md + WBR, false)
       return
     }
+    case 'h1':
+      applyHeading(vd, 1)
+      return
+    case 'h2':
+      applyHeading(vd, 2)
+      return
+    case 'h3':
+      applyHeading(vd, 3)
+      return
+    case 'h4':
+      applyHeading(vd, 4)
+      return
+    case 'h5':
+      applyHeading(vd, 5)
+      return
+    case 'paragraph':
+      applyHeading(vd, 0)
+      return
 
     case 'quote':
     case 'ul':
@@ -339,8 +439,14 @@ export function runAction(vd: Vditor, kind: MdAction): void {
     }
 
     case 'table': {
+      const rows = Math.min(TABLE_MAX, Math.max(1, Math.round(arg?.rows || 3)))
+      const cols = Math.min(TABLE_MAX, Math.max(1, Math.round(arg?.cols || 3)))
+      const row = (cells: string[]) => '| ' + cells.join(' | ') + ' |'
+      const header = Array.from({ length: cols }, (_, i) => (i === 0 ? WBR + '列 1' + WBR : '列 ' + (i + 1)))
+      const sep = Array.from({ length: cols }, () => '---')
+      const body = Array.from({ length: Math.max(0, rows - 1) }, () => Array.from({ length: cols }, () => ' '))
       // 表后必须留空行：否则 Lute 会把紧随其后的段落吃成表格的一行
-      const html = '\n| ' + WBR + '列 1' + WBR + ' | 列 2 |\n| --- | --- |\n|  |  |\n\n'
+      const html = '\n' + [row(header), row(sep), ...body.map((cells) => row(cells))].join('\n') + '\n\n'
       if (!insertInline(el, html)) return
       selectBetweenWbrs(el)
       return
