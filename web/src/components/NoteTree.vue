@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { moveDirTo, moveNoteTo, newDraft, openNote, selectDir, state, toast, toggleDir } from '../state'
+import { moveDirTo, moveNoteTo, newDraft, openNote, openNoteCtx, selectDir, state, toast, toggleDir } from '../state'
 import type { NoteMeta, TreeNode } from '../types'
 import { when } from '../lib/utils'
 import { drag, resetDrag } from '../lib/drag'
@@ -202,6 +202,7 @@ function onDrop(e: DragEvent) {
         :style="'--d:' + (props.depth + 1)"
         :aria-current="state.selected === n.id ? 'true' : undefined"
         @click="openRow(n.id)"
+        @contextmenu.prevent.stop="openNoteCtx($event, n, node.path)"
         @dragstart="onNoteDragStart($event, n, node.path, ni)"
         @dragover="onNoteDragOver($event, n, node.path, ni)"
         @drop="onDrop"

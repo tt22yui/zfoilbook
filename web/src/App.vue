@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, watchEffect } from 'vue'
 import {
   closeConfirm,
+  closeNoteCtx,
   flushOnLeave,
   newDraft,
   saveNow,
@@ -19,6 +20,7 @@ import DirPop from './components/DirPop.vue'
 import AboutSheet from './components/AboutSheet.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import ToastBar from './components/ToastBar.vue'
+import ContextMenu from './components/ContextMenu.vue'
 
 const showEmpty = computed(() => state.ready && state.view === 'editor' && !state.note)
 
@@ -38,6 +40,10 @@ function onKeydown(e: KeyboardEvent) {
   const mod = e.ctrlKey || e.metaKey
 
   if (e.key === 'Escape') {
+    if (state.ctxMenu.show) {
+      closeNoteCtx()
+      return
+    }
     if (state.confirm.show) {
       closeConfirm()
       return
@@ -96,6 +102,11 @@ function onMousedown(e: MouseEvent) {
   if (state.dirPopOpen && !t.closest('#dirPop') && !t.closest('#dirPick')) {
     state.dirPopOpen = false
   }
+  if (state.ctxMenu.show && !t.closest('#noteCtx')) closeNoteCtx()
+}
+
+function onScroll() {
+  if (state.ctxMenu.show) closeNoteCtx()
 }
 
 function onBeforeUnload() {
@@ -115,6 +126,8 @@ onMounted(() => {
   document.addEventListener('mousedown', onMousedown)
   window.addEventListener('beforeunload', onBeforeUnload)
   window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('scroll', onScroll, true)
+  window.addEventListener('resize', onScroll)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
@@ -123,6 +136,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onMousedown)
   window.removeEventListener('beforeunload', onBeforeUnload)
   window.removeEventListener('pagehide', onPageHide)
+  window.removeEventListener('scroll', onScroll, true)
+  window.removeEventListener('resize', onScroll)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
@@ -151,5 +166,7 @@ onBeforeUnmount(() => {
   <DirPop />
   <AboutSheet />
   <ConfirmDialog />
+  <ContextMenu />
   <ToastBar />
+  <div id="printDoc" class="md" aria-hidden="true" v-html="state.printHTML"></div>
 </template>

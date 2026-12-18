@@ -1,13 +1,14 @@
-import { reactive } from 'vue'
+import { nextTick, reactive } from 'vue'
 import { api } from './api'
-import type { Note, Prefs, TagCount, TrashItem, TreeNode } from './types'
+import type { Note, NoteMeta, Prefs, TagCount, ThemePref, TrashItem, TreeNode } from './types'
 import { hhmm } from './lib/utils'
+import { renderDoc } from './lib/markdown'
 
 export interface EditorApi {
   getValue(): string
   setValue(v: string): void
   focus(): void
-  runAction(kind: string): void
+  runAction(kind: string, arg?: { rows: number; cols: number }): void
   setTheme(theme: 'dark' | 'light'): void
 }
 
@@ -43,6 +44,8 @@ export const state = reactive({
   paletteOpen: false,
   dirPopOpen: false,
   dirInputNonce: 0,
+  printHTML: '',
+  ctxMenu: { show: false, x: 0, y: 0, id: '', dir: '', title: '' },
   version: '0.1.5',
 })
 
@@ -432,6 +435,16 @@ export function flushOnLeave(keepalive: boolean) {
   if (state.dirty || hasPendingEdit()) void commit(keepalive)
 }
 
+/** 打印当前笔记：把当前编辑器内容渲染成只读版式交给打印 */
+export async function printNote() {
+  const n = state.note
+  if (!n) return
+  const content = editorApi ? editorApi.getValue() : n.content
+  state.printHTML = renderDoc(content)
+  await nextTick()
+  window.print()
+}
+
 export async function togglePreview() {
   if (!state.note) return
   if (!state.preview) {
@@ -482,21 +495,70 @@ export async function deleteCurrent() {
     persistPrefs()
     return
   }
-  const id = n.id
+  await deleteNoteById(n.id)
+}
+
+/** 从左侧列表删除任意一篇笔记（直接进回收站，不弹确认框） */
+export async function deleteNoteById(id: string) {
+  const cur = state.note
+  const isCurrent = !!cur && !cur.draft && cur.id === id
   try {
     await api.deleteNote(id)
-    state.note = null
-    state.selected = null
-    state.prefs.selected = null
-    state.preview = false
-    setSaved(new Date())
-    persistPrefs()
+    if (isCurrent) {
+      state.note = null
+      state.selected = null
+      state.prefs.selected = null
+      state.preview = false
+      state.dirty = false
+      setSaved(new Date())
+      persistPrefs()
+    }
     await Promise.all([refreshTree(), refreshTags(), refreshTrash()])
     toast('已移入回收站 · 30 天后自动清理', '撤销', () => {
       void restoreTrash(id)
     })
   } catch (e: any) {
     toast('删除失败：' + (e?.message || e))
+  }
+}
+
+/* ---------------- 笔记右键菜单：复制 / 删除 ---------------- */
+
+export function openNoteCtx(e: MouseEvent, n: NoteMeta, dir: string) {
+  e.preventDefault()
+  e.stopPropagation()
+  state.ctxMenu = { show: true, x: e.clientX, y: e.clientY, id: n.id, dir, title: n.title || '无标题' }
+}
+
+export function closeNoteCtx() {
+  state.ctxMenu.show = false
+}
+
+/** 在标题（正文第一个非空行）末尾追加“ - 复制”后缀，保留该行原有 Markdown 前缀 */
+export function copyTitleContent(content: string): string {
+  const lines = String(content || '').replace(/\r\n/g, '\n').split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() !== '') {
+      lines[i] = lines[i].replace(/\s+$/, '') + ' - 复制'
+      break
+    }
+  }
+  return lines.join('\n')
+}
+
+/** 复制笔记：在当前目录创建一篇标题带“ - 复制”后缀的同内容笔记 */
+export async function duplicateNote(id: string, fallbackDir = 'inbox') {
+  try {
+    if (state.note && state.note.id === id && (state.dirty || hasPendingEdit())) await commit()
+    const src = await api.getNote(id)
+    const dir = src.dir || fallbackDir || 'inbox'
+    const content = copyTitleContent(src.content)
+    await api.createNote(dir, content, src.tags || [])
+    expandPath(dir)
+    await Promise.all([refreshTree(), refreshTags()])
+    toast('已复制笔记到 ' + dir)
+  } catch (e: any) {
+    toast('复制失败：' + (e?.message || e))
   }
 }
 
