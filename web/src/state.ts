@@ -498,10 +498,52 @@ export async function deleteCurrent() {
   await deleteNoteById(n.id)
 }
 
+function findTreeNode(roots: TreeNode[], path: string): TreeNode | null {
+  for (const n of roots) {
+    if (n.path === path) return n
+    const hit = findTreeNode(n.dirs, path)
+    if (hit) return hit
+  }
+  return null
+}
+
+function flattenNotes(roots: TreeNode[]): NoteMeta[] {
+  const out: NoteMeta[] = []
+  const walk = (list: TreeNode[]) => {
+    list.forEach((d) => {
+      out.push(...d.notes)
+      walk(d.dirs)
+    })
+  }
+  walk(roots)
+  return out
+}
+
+/** 删除后要「就近」打开的笔记：同目录下一再上一篇；同目录没有其它笔记则按目录树顺序取相邻一篇 */
+export function neighborNoteAfterDelete(id: string, dir: string): string | null {
+  const node = findTreeNode(state.roots, dir)
+  if (node) {
+    const i = node.notes.findIndex((n) => n.id === id)
+    if (i >= 0) {
+      if (node.notes[i + 1]) return node.notes[i + 1].id
+      if (i > 0) return node.notes[i - 1].id
+    }
+  }
+  const flat = flattenNotes(state.roots)
+  const idx = flat.findIndex((n) => n.id === id)
+  if (idx >= 0) {
+    if (flat[idx + 1]) return flat[idx + 1].id
+    if (idx > 0) return flat[idx - 1].id
+  }
+  return null
+}
+
 /** 从左侧列表删除任意一篇笔记（直接进回收站，不弹确认框） */
 export async function deleteNoteById(id: string) {
   const cur = state.note
   const isCurrent = !!cur && !cur.draft && cur.id === id
+  // 删除当前打开的笔记前先记下邻居：删除完成后自动打开它，避免编辑区空着
+  const nextId = isCurrent ? neighborNoteAfterDelete(id, cur?.dir || state.prefs.dir || 'inbox') : null
   try {
     await api.deleteNote(id)
     if (isCurrent) {
@@ -514,6 +556,13 @@ export async function deleteNoteById(id: string) {
       persistPrefs()
     }
     await Promise.all([refreshTree(), refreshTags(), refreshTrash()])
+    if (isCurrent && nextId) {
+      try {
+        await openNote(nextId, true)
+      } catch {
+        /* 打开邻居失败就停在空状态 */
+      }
+    }
     toast('已移入回收站 · 30 天后自动清理', '撤销', () => {
       void restoreTrash(id)
     })

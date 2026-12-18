@@ -177,6 +177,17 @@ onMounted(() => {
       } else if (k === 'i') {
         e.preventDefault()
         if (vd) runAction(vd, 'italic')
+      } else if (k === 'z' && !e.shiftKey) {
+        // Vditor 的撤销快照按 undoDelay 防抖入栈：输入后立刻 Ctrl+Z 时，最新一次编辑
+        // 还没入栈，撤销会连同上一次编辑一起回退（多撤一次）。这里先把当前状态
+        // 强制压栈，再交给 Vditor 自己做撤销。
+        if (vd && ready) {
+          try {
+            vd.vditor.undo?.addToUndoStack(vd.vditor)
+          } catch {
+            /* ignore */
+          }
+        }
       }
     },
     after: () => {

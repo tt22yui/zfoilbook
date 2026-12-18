@@ -408,6 +408,23 @@ async function main() {
     expect: '第一段文字\n\n第二段文字\n',
   });
 
+  console.log('\n[3b] 撤销不多退一步（输入后立刻 Ctrl+Z）');
+  await resetAndOpen(page, noteId, '撤销基线\n');
+  await page.locator('#edVditor .vditor-ir pre.vditor-reset').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('AAA');
+  await page.waitForTimeout(1100); // 等这一次编辑进入撤销栈
+  await page.keyboard.type('BBB');
+  await page.waitForTimeout(80); // 不等 undoDelay(800ms) 快照，立刻撤销
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(400);
+  const undoMd = await saveAndGet(page, noteId);
+  check(
+    'Ctrl+Z 只回退最后一次编辑，不多退一步',
+    undoMd.startsWith('撤销基线') && undoMd.includes('AAA') && !undoMd.includes('BBB'),
+    { got: undoMd }
+  );
+
   console.log('\n[4] 保存按钮：三态与手动保存');
   await resetAndOpen(page, noteId, BASE_MD);
   const toolsLeft0 = await page.evaluate(() => document.querySelector('#mdTools').getBoundingClientRect().left);
@@ -568,6 +585,50 @@ async function main() {
   errors.length = 0; // 上面故意探测了已彻底删除笔记的 404
   await page.click('#trashBack');
   await page.waitForTimeout(300);
+
+  console.log('\n[8b] 删除当前笔记后自动打开同目录相邻笔记');
+  const delDir = 'inbox';
+  const delNotes = await page.evaluate(async (dir) => {
+    const out = [];
+    for (const t of ['邻居A', '邻居B', '邻居C']) {
+      const r = await fetch('/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dir, content: t + '\n', tags: [] }),
+      });
+      out.push((await r.json()).id);
+    }
+    return out;
+  }, delDir);
+  const neighbor = await page.evaluate(async (dir) => {
+    const roots = (await (await fetch('/api/tree')).json()).roots;
+    const find = (list) => {
+      for (const n of list) {
+        if (n.path === dir) return n;
+        const hit = find(n.dirs);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const node = find(roots);
+    const ids = node ? node.notes.map((n) => n.id) : [];
+    const i = 1;
+    return { ids, cur: ids[i], expect: ids[i + 1] || ids[i - 1] || null };
+  }, delDir);
+  await uiPut(page, { theme: 'dark', autosaveMin: 5, collapsed: {}, selected: neighbor.cur, dir: delDir, tag: null });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(700);
+  await page.click('#deleteBtn');
+  await page.waitForTimeout(900);
+  const afterDel = await page.evaluate(() => ({
+    cur: document.querySelector('.tree-note[aria-current="true"]')?.dataset.id || null,
+    noteShown: !document.querySelector('#editorWrap')?.hidden,
+  }));
+  check(
+    '删除当前笔记后打开同目录相邻笔记',
+    !!neighbor.expect && afterDel.cur === neighbor.expect && afterDel.noteShown,
+    { neighbor, afterDel, delNotes }
+  );
 
   console.log('\n[9] 主题切换与会话偏好');
   await page.click('#setBtn');
