@@ -132,14 +132,24 @@ async function synthDrag(page, fromSel, toSel, pos) {
   await page.waitForTimeout(650);
 }
 
-async function toolbarCase(page, noteId, name, { from, to, action, again, type, undo, expect }) {
+async function toolbarCase(page, noteId, name, { from, to, action, again, type, undo, expect, headLevel = 2, tableSize = [2, 2] }) {
   await resetAndOpen(page, noteId, BASE_MD);
   const selRes = await selectOffsets(page, from === undefined ? 0 : from, to === undefined ? 0 : to);
   if (!selRes.startsWith('ok')) {
     check(name + ' (选区)', false, selRes);
     return;
   }
-  if (action) {
+  if (action === 'head') {
+    await page.click('.tb[data-md="head"]');
+    await page.waitForTimeout(200);
+    await page.click(`#headMenu .md-menu-item[data-level="${headLevel}"]`);
+    await page.waitForTimeout(300);
+  } else if (action === 'table') {
+    await page.click('.tb[data-md="table"]');
+    await page.waitForTimeout(200);
+    await page.click(`#tableMenu .tcell[data-r="${tableSize[0]}"][data-c="${tableSize[1]}"]`);
+    await page.waitForTimeout(300);
+  } else if (action) {
     await page.click(`.tb[data-md="${action}"]`);
     await page.waitForTimeout(300);
   }
@@ -223,7 +233,8 @@ async function main() {
     action: 'italic',
     expect: '*第一段文字*\n\n第二段文字\n',
   });
-  await toolbarCase(page, noteId, '标题', { from: 2, to: 2, action: 'head', expect: '## 第一段文字\n\n第二段文字\n' });
+  await toolbarCase(page, noteId, '标题：二级菜单选 H2', { from: 2, to: 2, action: 'head', headLevel: 2, expect: '## 第一段文字\n\n第二段文字\n' });
+  await toolbarCase(page, noteId, '标题：二级菜单选 H5', { from: 2, to: 2, action: 'head', headLevel: 5, expect: '##### 第一段文字\n\n第二段文字\n' });
   await toolbarCase(page, noteId, '引用', { from: 0, to: 0, action: 'quote', expect: '> 第一段文字\n\n第二段文字\n' });
   await toolbarCase(page, noteId, '无序列表', { from: 0, to: 0, action: 'ul', expect: '- 第一段文字\n\n第二段文字\n' });
   await toolbarCase(page, noteId, '有序列表', { from: 0, to: 0, action: 'ol', expect: '1. 第一段文字\n\n第二段文字\n' });
@@ -246,12 +257,12 @@ async function main() {
     savedBlock === '第\n\n```\n一段文字\n第二段文\n```\n\n字\n' && selBlock === '一段文字\n第二段文',
     { savedBlock, selBlock }
   );
-  // 再点一次取消（行级前缀开关）
-  await toolbarCase(page, noteId, '标题再点一次取消', {
+  // 标题菜单选「正文」清除标题
+  await toolbarCase(page, noteId, '标题菜单选正文清除标题', {
     from: 2,
     to: 2,
     action: 'head',
-    again: true,
+    headLevel: 0,
     expect: '第一段文字\n\n第二段文字\n',
   });
   await toolbarCase(page, noteId, '引用再点一次取消', {
@@ -285,8 +296,8 @@ async function main() {
   await fc1.setFiles({ name: 'pick.png', mimeType: 'image/png', buffer: Buffer.from(PNG_1X1, 'base64') });
   await page.waitForTimeout(1200);
   const imgSaved = await saveAndGet(page, noteId);
-  const im = imgSaved.match(/^第一段文字!\[pick\]\((\/attachments\/\d{4}\/\d{2}\/[^)]+\.png)\)\n\n第二段文字\n$/);
-  check('图片按钮：选图后直接插入光标处', !!im, imgSaved);
+  const im = imgSaved.match(/^第一段文字\n\n!\[pick\]\((\/attachments\/\d{4}\/\d{2}\/[^)]+\.png)\)\n\n第二段文字\n$/);
+  check('图片按钮：选图后另起一行插入', !!im, imgSaved);
   if (im) {
     const st = await page.evaluate(async (u) => (await fetch(u)).status, im[1]);
     check('选图插入的图片可访问', st === 200, st);
@@ -304,16 +315,89 @@ async function main() {
   ]);
   await page.waitForTimeout(1800);
   const multiImg = await saveAndGet(page, noteId);
-  const ia = multiImg.indexOf('![a](/attachments/');
-  const ib = multiImg.indexOf('![b](/attachments/');
-  check('图片按钮：多选按序插入两张', ia >= 0 && ib > ia && multiImg.startsWith('第一段文字'), multiImg);
-  r = await toolbarCase(page, noteId, '表格：光标落第一个表头格', {
+  const ia = multiImg.indexOf('\n\n![a](/attachments/');
+  const ib = multiImg.indexOf('\n\n![b](/attachments/');
+  check(
+    '图片按钮：多选按序各占一行插入',
+    ia >= 0 && ib > ia && multiImg.startsWith('第一段文字\n\n') && multiImg.endsWith('\n\n第二段文字\n'),
+    multiImg
+  );
+  r = await toolbarCase(page, noteId, '表格：二级菜单选 2×2，光标落第一个表头格', {
     from: 5,
     to: 5,
     action: 'table',
+    tableSize: [2, 2],
     type: 'A',
     expect: '第一段文字\n\n\n| A | 列 2 |\n| - | ---- |\n|   |      |\n\n第二段文字\n',
   });
+  // 表格二级菜单（方案 B）：8×8 网格 + 常用尺寸预设
+  await resetAndOpen(page, noteId, BASE_MD);
+  await selectOffsets(page, 5, 5);
+  await page.click('.tb[data-md="table"]');
+  await page.waitForTimeout(250);
+  const tmenu = await page.evaluate(() => {
+    const cells = [...document.querySelectorAll('#tableMenu .tcell')];
+    return {
+      open: !!document.querySelector('#tableMenu'),
+      cells: cells.length,
+      maxR: Math.max(...cells.map((e) => +e.dataset.r)),
+      maxC: Math.max(...cells.map((e) => +e.dataset.c)),
+      presets: [...document.querySelectorAll('#tableMenu .tchip')].map((e) => e.dataset.preset),
+    };
+  });
+  check(
+    '表格菜单：8×8 网格与常用尺寸预设',
+    tmenu.open && tmenu.cells === 64 && tmenu.maxR === 8 && tmenu.maxC === 8 && tmenu.presets.join(',') === '2,2,3,3,4,4,6,4',
+    tmenu
+  );
+  // 悬停预览尺寸
+  await page.hover('#tableMenu .tcell[data-r="3"][data-c="4"]');
+  await page.waitForTimeout(120);
+  const thover = await page.evaluate(() => ({
+    big: document.querySelector('#tableMenu .tbig-dim').textContent.trim(),
+    foot: document.querySelector('#tableMenu .tfoot').textContent.trim(),
+    on: document.querySelectorAll('#tableMenu .tcell.on').length,
+  }));
+  check('表格菜单：悬停预览 3 × 4 行列数', thover.big === '3 × 4' && thover.foot.includes('3 行 × 4 列') && thover.on === 12, thover);
+  // 拖动选择 5 行 × 3 列后松手插入
+  const c11 = await page.locator('#tableMenu .tcell[data-r="1"][data-c="1"]').boundingBox();
+  const c53 = await page.locator('#tableMenu .tcell[data-r="5"][data-c="3"]').boundingBox();
+  await page.mouse.move(c11.x + c11.width / 2, c11.y + c11.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(c53.x + c53.width / 2, c53.y + c53.height / 2, { steps: 6 });
+  await page.waitForTimeout(120);
+  const dragDim = await page.evaluate(() => document.querySelector('#tableMenu .tbig-dim')?.textContent.trim());
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const dragSaved = await saveAndGet(page, noteId);
+  const dragLines = dragSaved.split('\n').filter((l) => l.startsWith('|'));
+  check(
+    '表格菜单：拖动 5 行 3 列松手插入，菜单关闭',
+    dragDim === '5 × 3' && dragLines.length === 6 && dragLines[0].includes('列 3') && !(await page.evaluate(() => !!document.querySelector('#tableMenu'))),
+    { dragDim, dragLines }
+  );
+  // 常用尺寸预设 4×4 一键插入
+  await resetAndOpen(page, noteId, BASE_MD);
+  await selectOffsets(page, 5, 5);
+  await page.click('.tb[data-md="table"]');
+  await page.waitForTimeout(200);
+  await page.click('#tableMenu .tchip[data-preset="4,4"]');
+  await page.waitForTimeout(300);
+  const presetSaved = await saveAndGet(page, noteId);
+  const presetLines = presetSaved.split('\n').filter((l) => l.startsWith('|'));
+  check(
+    '表格菜单：预设 4×4 插入 4 列 4 行表格',
+    presetSaved.startsWith('第一段文字\n\n') && presetLines.length === 5 && presetLines[0].includes('列 4'),
+    { presetLines }
+  );
+  // Esc 关闭菜单，不插入表格
+  await resetAndOpen(page, noteId, BASE_MD);
+  await selectOffsets(page, 5, 5);
+  await page.click('.tb[data-md="table"]');
+  await page.waitForTimeout(200);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  check('表格菜单：Esc 关闭', !(await page.evaluate(() => !!document.querySelector('#tableMenu'))));
 
   console.log('\n[3] 撤销回到原文');
   await toolbarCase(page, noteId, '加粗后 Ctrl+Z', {
@@ -324,10 +408,14 @@ async function main() {
     expect: '第一段文字\n\n第二段文字\n',
   });
 
-  console.log('\n[4] 保存三态与顶栏不跳');
+  console.log('\n[4] 保存按钮：三态与手动保存');
   await resetAndOpen(page, noteId, BASE_MD);
   const toolsLeft0 = await page.evaluate(() => document.querySelector('#mdTools').getBoundingClientRect().left);
-  const saveWidth = await page.evaluate(() => document.querySelector('#saveText').getBoundingClientRect().width);
+  const saveBtn0 = await page.evaluate(() => {
+    const b = document.querySelector('#saveState');
+    return { tag: b.tagName, state: b.dataset.state, text: document.querySelector('#saveText').textContent, w: b.getBoundingClientRect().width };
+  });
+  check('保存状态是可点击按钮且初始为「已保存」', saveBtn0.tag === 'BUTTON' && saveBtn0.state === 'saved' && saveBtn0.text === '已保存', saveBtn0);
   await page.evaluate(() => getSelection().removeAllRanges());
   await page.locator('#edVditor .vditor-ir pre.vditor-reset').click();
   await page.keyboard.press('Control+End');
@@ -337,21 +425,27 @@ async function main() {
     state: document.querySelector('#saveState').dataset.state,
     text: document.querySelector('#saveText').textContent,
     left: document.querySelector('#mdTools').getBoundingClientRect().left,
+    w: document.querySelector('#saveState').getBoundingClientRect().width,
   }));
-  await page.keyboard.press('Control+s');
-  await page.waitForTimeout(700);
-  const saved = await page.evaluate(() => ({
+  check('输入后按钮变金色「保存」', dirty.state === 'dirty' && dirty.text === '保存', dirty);
+  // 手动点击保存按钮（手机端没有 Ctrl+S，全靠它）
+  await page.click('#saveState');
+  await page.waitForTimeout(800);
+  const saved = await page.evaluate(async (id) => ({
     state: document.querySelector('#saveState').dataset.state,
     text: document.querySelector('#saveText').textContent,
     left: document.querySelector('#mdTools').getBoundingClientRect().left,
-  }));
-  check('输入后是「未保存」', dirty.state === 'dirty' && dirty.text.startsWith('未保存'), dirty);
-  check('保存后是「已保存」', saved.state === 'saved' && saved.text.startsWith('已保存'), saved);
-  check('保存文案宽度固定', saveWidth >= 100, saveWidth);
-  check('工具条位置不随保存状态变化', dirty.left === toolsLeft0 && saved.left === toolsLeft0, {
+    w: document.querySelector('#saveState').getBoundingClientRect().width,
+    content: (await (await fetch('/api/notes/' + id)).json()).content,
+  }), noteId);
+  check('点保存按钮后落盘并回到描边「已保存」', saved.state === 'saved' && saved.text === '已保存' && saved.content.trimEnd().endsWith('X'), saved);
+  check('保存按钮宽度固定，工具条不随状态跳动', saveBtn0.w === dirty.w && dirty.w === saved.w && dirty.left === toolsLeft0 && saved.left === toolsLeft0, {
+    saveBtn0: saveBtn0.w,
+    dirty: dirty.w,
+    saved: saved.w,
     toolsLeft0,
-    dirty: dirty.left,
-    saved: saved.left,
+    dirtyLeft: dirty.left,
+    savedLeft: saved.left,
   });
 
   console.log('\n[5] 空稿不落盘');
@@ -365,7 +459,7 @@ async function main() {
   await page.click('#newBtn');
   await page.waitForTimeout(400);
   const after = (await apiGet(page, '/api/notes?limit=200')).body.items.length;
-  check('空稿三态文案', emptyState.state === 'empty' && emptyState.text === '空笔记 · 不会保存', emptyState);
+  check('空稿状态文案', emptyState.state === 'empty' && emptyState.text === '空笔记', emptyState);
   check('空稿切走不产生文件', before === after, { before, after });
 
   console.log('\n[6] 预览');
@@ -376,7 +470,7 @@ async function main() {
     previewHidden: document.querySelector('#preview').hidden,
     toolsHidden: document.querySelector('#mdTools').hidden,
     edHidden: document.querySelector('#edWrap').hidden,
-    h: document.querySelector('#preview h2')?.textContent,
+    h: document.querySelector('#preview h1')?.textContent,
     tag: document.querySelector('#preview .md-tag')?.dataset.tag,
     img: document.querySelector('#preview img') ? true : false,
   }));
@@ -493,6 +587,29 @@ async function main() {
   );
   await page.click('#setPop .seg-btn[data-theme-val="dark"]');
   await page.waitForTimeout(400);
+  // 外观「自动」跟随系统深浅色
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.click('#setPop .seg-btn[data-theme-val="auto"]');
+  await page.waitForTimeout(500);
+  const autoLight = await page.evaluate(async () => ({
+    html: document.documentElement.dataset.theme,
+    vdDark: document.querySelector('#edVditor').classList.contains('vditor--dark'),
+    ui: (await (await fetch('/api/ui')).json()).theme,
+  }));
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForTimeout(450);
+  const autoDark = await page.evaluate(() => ({
+    html: document.documentElement.dataset.theme,
+    vdDark: document.querySelector('#edVditor').classList.contains('vditor--dark'),
+  }));
+  check(
+    '外观自动：跟随系统浅色 / 深色并写入 /api/ui',
+    autoLight.html === 'light' && !autoLight.vdDark && autoLight.ui === 'auto' && autoDark.html === 'dark' && autoDark.vdDark,
+    { autoLight, autoDark }
+  );
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.click('#setPop .seg-btn[data-theme-val="dark"]');
+  await page.waitForTimeout(400);
   await page.keyboard.press('Escape');
   await page.waitForTimeout(200);
 
@@ -592,6 +709,86 @@ async function main() {
   await page.keyboard.press('Enter');
   await page.waitForTimeout(600);
   check('回车打开命中笔记', await page.evaluate(() => !document.querySelector('#editorWrap').hidden));
+
+  console.log('\n[11b] 失焦即保存 / 打印 / 笔记右键菜单');
+  await resetAndOpen(page, noteId, '失焦前\n');
+  await page.locator('#edVditor .vditor-ir pre.vditor-reset').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('BLUR');
+  await page.waitForTimeout(100);
+  await page.click('.meta-row');
+  await page.waitForTimeout(500);
+  const blurSaved = await page.evaluate(async (id) => (await (await fetch('/api/notes/' + id)).json()).content, noteId);
+  check('光标离开编辑器即保存（不等切窗口/自动间隔）', blurSaved.includes('BLUR'), blurSaved);
+
+  await resetAndOpen(page, noteId, '# 打印标题\n\n正文\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n');
+  await page.evaluate(() => {
+    window.print = () => {
+      window.__printed = true;
+    };
+  });
+  await page.click('#printBtn');
+  await page.waitForTimeout(300);
+  const printInfo = await page.evaluate(() => ({
+    printed: window.__printed,
+    h1: document.querySelector('#printDoc h1')?.textContent,
+    table: !!document.querySelector('#printDoc table'),
+    th: [...document.querySelectorAll('#printDoc th')].map((e) => e.textContent),
+  }));
+  check(
+    '打印按钮生成含标题与表格的打印文档并调用 window.print',
+    printInfo.printed && printInfo.h1 === '打印标题' && printInfo.table && printInfo.th.join(',') === 'A,B',
+    printInfo
+  );
+
+  const ctxNote = await page.evaluate(async () => {
+    const r = await fetch('/api/notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dir: 'inbox', content: '右键原笔记\n\n正文\n', tags: [] }),
+    });
+    return r.json();
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(500);
+  await page.click(`.tree-note[data-id="${ctxNote.id}"]`, { button: 'right' });
+  await page.waitForTimeout(250);
+  const ctxMenu = await page.evaluate(() => ({
+    show: !!document.querySelector('#noteCtx'),
+    acts: [...document.querySelectorAll('#noteCtx .ctx-item')].map((e) => e.dataset.act),
+  }));
+  check('右键笔记出现复制 / 删除菜单', ctxMenu.show && ctxMenu.acts.join(',') === 'copy,delete', ctxMenu);
+  await page.click('#noteCtx [data-act="copy"]');
+  await page.waitForTimeout(700);
+  const copied = await page.evaluate(async (srcId) => {
+    const roots = (await (await fetch('/api/tree')).json()).roots;
+    const inbox = roots.find((r) => r.path === 'inbox');
+    const hit = inbox.notes.find((n) => n.id !== srcId && n.title.startsWith('右键原笔记') && n.title.endsWith('- 复制'));
+    if (!hit) return null;
+    const body = await (await fetch('/api/notes/' + hit.id)).json();
+    return { id: hit.id, dir: hit.dir, title: hit.title, content: body.content };
+  }, ctxNote.id);
+  check(
+    '复制：同目录生成标题带“- 复制”后缀的笔记',
+    !!copied && copied.dir === 'inbox' && copied.title === '右键原笔记 - 复制' && copied.content.startsWith('右键原笔记 - 复制\n\n正文'),
+    copied
+  );
+  if (copied) {
+    await page.click(`.tree-note[data-id="${copied.id}"]`, { button: 'right' });
+    await page.waitForTimeout(200);
+    await page.click('#noteCtx [data-act="delete"]');
+    await page.waitForTimeout(700);
+    const del = await page.evaluate(async (cid) => ({
+      confirmOpen: document.querySelector('#confirm').classList.contains('open'),
+      inTrash: (await (await fetch('/api/trash')).json()).items.some((t) => t.id === cid),
+      inTree: !!document.querySelector(`.tree-note[data-id="${cid}"]`),
+      ctxOpen: !!document.querySelector('#noteCtx'),
+    }), copied.id);
+    check('删除：不弹确认框直接进回收站', !del.confirmOpen && del.inTrash && !del.inTree && !del.ctxOpen, del);
+  }
+  await page.evaluate(async (id) => fetch('/api/notes/' + id, { method: 'DELETE' }), ctxNote.id);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(400);
 
   console.log('\n[12] 离开页面时落盘');
   await resetAndOpen(page, noteId, '离开前\n');
