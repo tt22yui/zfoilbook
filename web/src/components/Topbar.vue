@@ -9,7 +9,7 @@ import {
   saveNow,
   state,
   toast,
-  togglePreview,
+  toggleSource,
 } from '../state'
 import EditorToolbar from './EditorToolbar.vue'
 import type { MdAction, TableSize } from './editor/commands'
@@ -53,8 +53,8 @@ function onDelete() {
   void deleteCurrent()
 }
 
-function onTogglePreview() {
-  void togglePreview()
+function onToggleSource() {
+  void toggleSource()
 }
 
 function onPrint() {
@@ -74,7 +74,7 @@ function toggleRail() {
 
     <div class="grow"></div>
 
-    <EditorToolbar :hidden="!hasNote || state.preview" @action="onAction" />
+    <EditorToolbar :hidden="!hasNote || state.sourceMode" @action="onAction" />
 
     <div class="grow"></div>
 
@@ -103,8 +103,16 @@ function toggleRail() {
         <button class="icon-btn" id="printBtn" title="打印" aria-label="打印" @click="onPrint">
           <svg class="i"><use href="#i-print"></use></svg>
         </button>
-        <button class="icon-btn" id="previewBtn" title="预览 / 编辑（Ctrl+E）" aria-label="预览切换" @click="onTogglePreview">
-          <svg class="i"><use :href="'#i-' + (state.preview ? 'edit' : 'eye')"></use></svg>
+        <button
+          class="icon-btn"
+          :class="{ 'is-on': state.sourceMode }"
+          id="sourceBtn"
+          title="源码模式（Ctrl+E）"
+          aria-label="源码模式"
+          :aria-pressed="state.sourceMode ? 'true' : 'false'"
+          @click="onToggleSource"
+        >
+          <svg class="i"><use href="#i-code"></use></svg>
         </button>
         <button class="icon-btn" id="deleteBtn" title="移入回收站" aria-label="移入回收站" @click="onDelete">
           <svg class="i"><use href="#i-trash"></use></svg>

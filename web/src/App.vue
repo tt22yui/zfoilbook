@@ -8,7 +8,7 @@ import {
   saveNow,
   state,
   toast,
-  togglePreview,
+  toggleSource,
 } from './state'
 import Rail from './components/Rail.vue'
 import Topbar from './components/Topbar.vue'
@@ -84,7 +84,7 @@ function onKeydown(e: KeyboardEvent) {
   }
   if (mod && e.key.toLowerCase() === 'e') {
     e.preventDefault()
-    void togglePreview()
+    void toggleSource()
     return
   }
   if (!typing && !mod && e.key.toLowerCase() === 'n') {

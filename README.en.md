@@ -25,7 +25,8 @@ it with `git` whenever you like, or open it directly in Obsidian or VSCode.
 - [x] Open and write; auto-saves every 5 minutes (1/5/10/30 configurable), and saves immediately when the cursor leaves the editor, you switch away, or press `Ctrl+S`
 - [x] Clickable save button showing saved / save / saving / empty states, handy for manual saving on mobile
 - [x] **The first line is the title** — no separate title field (title = first non-empty line of the body with Markdown stripped)
-- [x] Hierarchical directory tree on the left with drag-and-drop reordering and moving (notes and folders)
+- [x] Hierarchical directory tree on the left with drag-and-drop reordering and moving (notes and folders); the `+` on a folder row creates a subfolder in place, and two icon buttons in the tree header collapse / expand everything
+- [x] `Ctrl+E` toggles **source mode**: edit the raw Markdown in a monospace plain-text pane (with line numbers), then switch back to the Vditor IR view
 - [x] Note context menu: duplicate (copy with a ` - 复制` suffix in the same folder) and delete (straight to trash)
 - [x] Empty notes are never written to disk (dropped when you switch away)
 - [x] Deleted notes go to the trash and stay recoverable for 30 days
@@ -46,12 +47,12 @@ On desktop the screen does two things: folders on the left, writing on the right
 - **1 Sidebar top**: brand + settings entry (`Ctrl/Cmd + ,` also opens settings).
 - **2 Filter notes**: filters the tree by title and body as you type.
 - **3 New note**: created in the selected folder (shortcut `N`).
-- **4 Folder tree**: nested folders collapse, drag to reorder or move across folders; right-click a note to duplicate or delete.
+- **4 Folder tree**: nested folders collapse, drag to reorder or move across folders; the `+` on a folder row creates a subfolder in place (use `/` in the input to nest); two icon buttons in the tree header collapse / expand everything; right-click a note to duplicate or delete.
 - **5 Tag cloud**: `#tags` are parsed automatically; click to filter, click again to clear.
-- **6 Topbar**: `[=]` sidebar toggle · Markdown toolbar (bold, italic, heading 1–5, quote, unordered/ordered list, code, link, image, table) · save button (Saved / Save / Saving… / Empty) · new, print, preview/edit, move to trash; in the trash view it becomes "Back to notes".
+- **6 Topbar**: `[=]` sidebar toggle · Markdown toolbar (bold, italic, heading 1–5, quote, unordered/ordered list, code, link, image, table) · save button (Saved / Save / Saving… / Empty) · new, print, source mode, move to trash; in the trash view it becomes "Back to notes".
 - **7 Meta**: folder (click to open "Move to"), created time, word count.
 - **8 Tag editor**: add or remove tags for the current note.
-- **9 Editor**: Vditor IR live render, `Ctrl+E` toggles read-only preview.
+- **9 Editor**: Vditor IR live render, `Ctrl+E` toggles source mode (plain-text editing, monospace + line numbers).
 - **10 Hint bar**: common shortcuts.
 
 At ≤880px the sidebar collapses into a left drawer opened by `[=]`:

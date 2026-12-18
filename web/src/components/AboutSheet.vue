@@ -45,7 +45,7 @@ function close() {
       <div class="kbd-table">
         <span>新建笔记</span><code>N</code>
         <span>搜索 / 命令</span><code>Ctrl K</code>
-        <span>预览 / 编辑</span><code>Ctrl E</code>
+        <span>源码模式</span><code>Ctrl E</code>
         <span>立即保存</span><code>Ctrl S</code>
         <span>设置</span><code>Ctrl ,</code>
         <span>加粗 / 斜体</span><code>Ctrl B / Ctrl I</code>

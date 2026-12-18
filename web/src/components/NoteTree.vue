@@ -1,6 +1,19 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { moveDirTo, moveNoteTo, newDraft, openNote, openNoteCtx, selectDir, state, toast, toggleDir } from '../state'
+import { computed, nextTick, ref, watch } from 'vue'
+import type { ComponentPublicInstance } from 'vue'
+import {
+  cancelNewDir,
+  createDir,
+  moveDirTo,
+  moveNoteTo,
+  openNote,
+  openNoteCtx,
+  selectDir,
+  startNewDir,
+  state,
+  toast,
+  toggleDir,
+} from '../state'
 import type { NoteMeta, TreeNode } from '../types'
 import { when } from '../lib/utils'
 import { drag, resetDrag } from '../lib/drag'
@@ -17,13 +30,56 @@ function dirSelected(path: string): boolean {
   return state.prefs.dir === path && !state.selected && state.view !== 'trash'
 }
 
-function createIn(path: string) {
-  void newDraft(path)
-}
-
 function openRow(id: string) {
   state.railOpen = false
   openNote(id).catch((e: any) => toast('打开失败：' + (e?.message || e)))
+}
+
+/* ---------------- 就地新建子目录 ---------------- */
+
+const newDirName = ref('')
+const newDirInput = ref<HTMLInputElement | null>(null)
+
+/** 该路径是否由当前组件实例渲染（递归组件里只有命中 parent 的那一层渲染输入框） */
+function ownsDir(path: string | null): boolean {
+  return !!path && props.nodes.some((n) => n.path === path)
+}
+
+// ref 放在 v-for 里会变成数组，这里用函数式 ref 拿到单个元素
+function setNewDirInput(el: Element | ComponentPublicInstance | null) {
+  newDirInput.value = el instanceof HTMLInputElement ? el : null
+}
+
+watch(
+  () => state.newDirParent,
+  (p) => {
+    if (!ownsDir(p)) return
+    newDirName.value = ''
+    nextTick(() => newDirInput.value?.focus())
+  },
+  { immediate: true }
+)
+
+/** 点目录行上的 + 号：展开该目录并在其内容第一行就地出现子目录输入行 */
+function startSubdir(path: string) {
+  if (state.newDirParent === path) {
+    // 已经在新建：再点一次只重新聚焦输入框
+    newDirName.value = ''
+    nextTick(() => newDirInput.value?.focus())
+    return
+  }
+  startNewDir(path)
+}
+
+/** 提交 / 取消子目录输入行；进入时先同步清掉 state.newDirParent，避免 blur 与 Enter 重复提交 */
+function finishNewDir(ok: boolean) {
+  const parent = state.newDirParent
+  if (!ownsDir(parent)) return
+  const v = newDirName.value.trim().replace(/^\/+|\/+$/g, '')
+  newDirName.value = ''
+  cancelNewDir()
+  if (!ok || !v || !parent) return
+  void createDir(v, parent)
 }
 
 function isRootPath(p: string): boolean {
@@ -179,15 +235,33 @@ function onDrop(e: DragEvent) {
       <span class="count">{{ node.total }}</span>
       <button
         class="row-add"
-        title="在此新建笔记"
-        :aria-label="'在 ' + node.path + ' 中新建'"
-        @click.stop="createIn(node.path)"
+        title="新建子目录"
+        :aria-label="'在 ' + node.path + ' 下新建子目录'"
+        @click.stop="startSubdir(node.path)"
       >
         <svg class="i" style="width:13px;height:13px"><use href="#i-plus"></use></svg>
       </button>
     </div>
 
     <template v-if="isOpen(node)">
+      <!-- 就地新建子目录：输入行缩进到子级，位于该目录内容的第一行 -->
+      <div v-if="state.newDirParent === node.path" class="newdir-row" :style="'--d:' + (props.depth + 1)">
+        <svg class="ficon"><use href="#i-folder"></use></svg>
+        <input
+          :ref="setNewDirInput"
+          class="newdir-input"
+          :data-parent="node.path"
+          v-model="newDirName"
+          type="text"
+          placeholder="子目录名，可用 / 分层"
+          :aria-label="'在 ' + node.path + ' 下新建子目录'"
+          autocomplete="off"
+          @keydown.enter.prevent="finishNewDir(true)"
+          @keydown.esc.prevent="finishNewDir(false)"
+          @blur="finishNewDir(true)"
+        />
+      </div>
+
       <button
         v-for="(n, ni) in node.notes"
         :key="n.id"
@@ -215,16 +289,16 @@ function onDrop(e: DragEvent) {
 
       <NoteTree v-if="node.dirs.length" :nodes="node.dirs" :depth="props.depth + 1" />
 
+      <!-- 空目录：不显示占位文字，只保留一条不可见的放置区，仍可把笔记/目录拖进来 -->
       <div
         v-if="!node.notes.length && !node.dirs.length"
-        class="tree-empty"
+        class="tree-empty-slot"
         :class="{ 'drop-into': drag.overKey === 'e:' + node.path }"
-        :style="'padding-left:' + (16 + (props.depth + 1) * 14) + 'px'"
+        :style="'--d:' + (props.depth + 1)"
+        :data-empty-dir="node.path"
         @dragover="onEmptyDragOver($event, node)"
         @drop="onDrop"
-      >
-        空目录
-      </div>
+      ></div>
     </template>
   </template>
 </template>

@@ -30,7 +30,10 @@ export const state = reactive({
   view: 'editor' as 'editor' | 'trash',
   selected: null as string | null,
   note: null as Note | null,
-  preview: false,
+  /** 源码模式：编辑区切换为可直接编辑的 Markdown 纯文本（取代旧的只读预览） */
+  sourceMode: false,
+  /** 当前正在就地新建子目录的父目录路径（null 表示没有打开输入行） */
+  newDirParent: null as string | null,
   dirty: false,
   saveState: 'saved' as 'saved' | 'dirty' | 'saving' | 'empty',
   saveText: '已保存',
@@ -281,13 +284,36 @@ export function selectDir(path: string) {
   persistPrefs()
 }
 
+/** 收起全部：所有目录置为折叠 */
 export function foldAll() {
-  const dirs = allDirPaths()
-  const anyOpen = dirs.some((p) => !state.prefs.collapsed[p])
-  dirs.forEach((p) => {
-    state.prefs.collapsed[p] = anyOpen
+  allDirPaths().forEach((p) => {
+    state.prefs.collapsed[p] = true
+  })
+  cancelNewDir()
+  persistPrefs()
+}
+
+/** 展开全部：所有目录展开 */
+export function unfoldAll() {
+  allDirPaths().forEach((p) => {
+    state.prefs.collapsed[p] = false
   })
   persistPrefs()
+}
+
+/** 在指定目录下就地新建子目录：展开该目录并清掉旧输入行，由 NoteTree 渲染输入框 */
+export function startNewDir(parent: string) {
+  const base = (parent || '').trim().replace(/^\/+|\/+$/g, '')
+  if (!base) return
+  state.newDirParent = base
+  expandPath(base)
+  state.prefs.collapsed[base] = false
+  persistPrefs()
+}
+
+/** 关闭就地新建子目录输入行 */
+export function cancelNewDir() {
+  state.newDirParent = null
 }
 
 export function toggleTag(tag: string) {
@@ -303,8 +329,9 @@ export function selectTag(tag: string | null) {
 export function openDirInput() {
   if (state.view === 'trash') {
     state.view = 'editor'
-    state.preview = false
+    state.sourceMode = false
   }
+  cancelNewDir()
   state.dirInputNonce++
 }
 
@@ -338,7 +365,8 @@ export async function openNote(id: string, initial = false) {
   state.note = { ...n, draft: false }
   state.selected = id
   state.view = 'editor'
-  state.preview = false
+  state.sourceMode = false
+  state.newDirParent = null
   const dir = n.dir || 'inbox'
   state.prefs.dir = dir
   state.prefs.selected = id
@@ -351,7 +379,7 @@ export async function openNote(id: string, initial = false) {
 
 function nextTickFocus() {
   setTimeout(() => {
-    if (!state.preview) editorApi?.focus()
+    if (!state.sourceMode) editorApi?.focus()
   }, 30)
 }
 
@@ -445,13 +473,14 @@ export async function printNote() {
   window.print()
 }
 
-export async function togglePreview() {
+/** 切换源码模式：进入前先把最新编辑落盘，源码文本由 Editor 从 state.note.content 初始化 */
+export async function toggleSource() {
   if (!state.note) return
-  if (!state.preview) {
+  if (!state.sourceMode) {
     await commit()
-    state.preview = true
+    state.sourceMode = true
   } else {
-    state.preview = false
+    state.sourceMode = false
     nextTickFocus()
   }
 }
@@ -466,7 +495,8 @@ export async function newDraft(dir?: string, initial?: string) {
   state.prefs.selected = null
   state.prefs.dir = target
   state.view = 'editor'
-  state.preview = false
+  state.sourceMode = false
+  state.newDirParent = null
   expandPath(target)
   if (text.trim()) {
     state.dirty = true
@@ -491,7 +521,7 @@ export async function deleteCurrent() {
     state.selected = null
     state.prefs.selected = null
     state.dirty = false
-    state.preview = false
+    state.sourceMode = false
     persistPrefs()
     return
   }
@@ -550,7 +580,7 @@ export async function deleteNoteById(id: string) {
       state.note = null
       state.selected = null
       state.prefs.selected = null
-      state.preview = false
+      state.sourceMode = false
       state.dirty = false
       setSaved(new Date())
       persistPrefs()
@@ -619,7 +649,8 @@ export async function showTrash() {
   state.view = 'trash'
   state.selected = null
   state.prefs.selected = null
-  state.preview = false
+  state.sourceMode = false
+  state.newDirParent = null
   state.railOpen = false
   persistPrefs()
   await refreshTrash()
@@ -628,7 +659,8 @@ export async function showTrash() {
 export function backFromTrash() {
   state.view = 'editor'
   state.selected = null
-  state.preview = false
+  state.sourceMode = false
+  state.newDirParent = null
 }
 
 export async function restoreTrash(id: string) {
@@ -655,15 +687,22 @@ export function destroyTrash(item: TrashItem) {
 
 /* ---------------- dirs / move ---------------- */
 
-export async function createDir(input: string) {
+/**
+ * 新建目录。
+ * @param input 目录名，可用 `/` 分层；以 `inbox` / `notes` 开头时按绝对路径处理
+ * @param parent 基准父目录（省略时用 prefs.dir，保持命令面板 / DirPop「新建目录…」的旧行为）
+ * @returns 创建后的完整路径；失败或输入为空返回 null
+ */
+export async function createDir(input: string, parent?: string): Promise<string | null> {
   const raw = input.trim().replace(/^\/+|\/+$/g, '')
-  if (!raw) return
+  if (!raw) return null
   const parts = raw.split('/').map((x) => x.trim()).filter(Boolean)
+  if (!parts.length) return null
   let full: string
   if (parts[0] === 'inbox' || parts[0] === 'notes') {
     full = parts.join('/')
   } else {
-    const base = state.prefs.dir || 'inbox'
+    const base = ((parent ?? state.prefs.dir) || 'inbox').replace(/^\/+|\/+$/g, '')
     full = base + '/' + parts.join('/')
   }
   try {
@@ -673,8 +712,10 @@ export async function createDir(input: string) {
     persistPrefs()
     await refreshTree()
     toast('已创建 ' + res.path)
+    return res.path
   } catch (e: any) {
     toast('创建目录失败：' + (e?.message || e))
+    return null
   }
 }
 

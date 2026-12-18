@@ -9,10 +9,11 @@
  *        CHROME_PATH=/path/to/chrome node tests/e2e.cjs
  *      （ZFOOK_BASE 默认 http://127.0.0.1:8080；CHROME_PATH 缺省用 playwright 自带解析）
  *
- * 覆盖：启动无报错、10 按钮 × 选区三态、选区不丢、撤销、预览态隐藏工具条、
- * 保存三态与顶栏不跳、空稿不落盘、保存后 GET 文本 === 编辑器输出、
- * 粘贴图片上传、图片按钮选文件直接插入（单张 / 多选）、回收站删除/恢复/彻底删除、主题持久化、目录新建/移动、
- * 目录树拖拽排序（笔记重排、跨目录、目录跨父移动）、
+ * 覆盖：启动无报错、10 按钮 × 选区三态、选区不丢、撤销、源码模式（按钮 / Ctrl+E 切换、纯文本编辑、行号对齐、
+ * 隐藏工具条、落盘与回填）、保存三态与顶栏不跳、空稿不落盘、保存后 GET 文本 === 编辑器输出、
+ * 粘贴图片上传、图片按钮选文件直接插入（单张 / 多选）、回收站删除/恢复/彻底删除、主题持久化、
+ * 左侧目录 UI（搜索框 placeholder、收起/展开全部图标按钮、目录行 + 新建子目录、空目录无占位文字仍可拖入）、
+ * 目录新建/移动、目录树拖拽排序（笔记重排、跨目录、目录跨父移动）、
  * 命令面板搜索、离开页面时落盘。
  */
 const { chromium } = require('playwright-core');
@@ -479,20 +480,162 @@ async function main() {
   check('空稿状态文案', emptyState.state === 'empty' && emptyState.text === '空笔记', emptyState);
   check('空稿切走不产生文件', before === after, { before, after });
 
-  console.log('\n[6] 预览');
+  console.log('\n[6] 源码模式（点顶栏按钮 / Ctrl+E 切换，纯文本可直接编辑）');
   await resetAndOpen(page, noteId, '# 我的标题\n\n正文段落 #工作 结束\n');
+  const srcBtn0 = await page.evaluate(() => {
+    const b = document.querySelector('#sourceBtn');
+    if (!b) return null;
+    return {
+      pressed: b.getAttribute('aria-pressed'),
+      on: b.classList.contains('is-on'),
+      title: b.title,
+      aria: b.getAttribute('aria-label'),
+      icon: b.querySelector('use')?.getAttribute('href'),
+      oldPreviewBtn: !!document.querySelector('#previewBtn'),
+    };
+  });
+  check(
+    '顶栏是源码模式按钮（icon code / title / aria-label / 初始未激活）',
+    !!srcBtn0 &&
+      srcBtn0.pressed === 'false' &&
+      !srcBtn0.on &&
+      srcBtn0.icon === '#i-code' &&
+      srcBtn0.title === '源码模式（Ctrl+E）' &&
+      srcBtn0.aria === '源码模式' &&
+      !srcBtn0.oldPreviewBtn,
+    srcBtn0
+  );
+  // 点顶栏按钮进入源码模式
+  await page.click('#sourceBtn');
+  await page.waitForTimeout(600);
+  const src1 = await page.evaluate(async (id) => {
+    const ta = document.querySelector('#srcInput');
+    const btn = document.querySelector('#sourceBtn');
+    return {
+      exists: !!ta,
+      visible: ta ? ta.getBoundingClientRect().height > 0 : false,
+      value: ta ? ta.value : '',
+      focused: ta ? document.activeElement === ta : false,
+      lines: ta ? ta.value.split('\n').length : -1,
+      gutter: document.querySelectorAll('#srcPane .src-gutter span').length,
+      gutterText: [...document.querySelectorAll('#srcPane .src-gutter span')]
+        .map((e) => e.textContent.trim())
+        .join(','),
+      edHidden: document.querySelector('#edWrap').hidden,
+      toolsHidden: document.querySelector('#mdTools').hidden,
+      pressed: btn.getAttribute('aria-pressed'),
+      on: btn.classList.contains('is-on'),
+      bg: getComputedStyle(btn).backgroundColor,
+      color: getComputedStyle(btn).color,
+      oldPreview: !!document.querySelector('#preview'),
+      noteContent: (await (await fetch('/api/notes/' + id)).json()).content,
+    };
+  }, noteId);
+  check(
+    '源码态：纯文本面板可见并自动聚焦、Vditor 编辑区隐藏、格式工具条隐藏、旧的只读预览已移除',
+    src1.exists && src1.visible && src1.focused && src1.edHidden && src1.toolsHidden && !src1.oldPreview,
+    src1
+  );
+  check(
+    '源码态：按钮激活（金色幽灵高亮 + aria-pressed）',
+    src1.pressed === 'true' && src1.on && src1.bg !== 'rgba(0, 0, 0, 0)',
+    { pressed: src1.pressed, on: src1.on, bg: src1.bg, color: src1.color }
+  );
+  check(
+    '源码文本 = 笔记 Markdown 原文（# 标题与 #标签 原样显示）',
+    src1.value === '# 我的标题\n\n正文段落 #工作 结束\n' && src1.value === src1.noteContent,
+    { got: src1.value, noteContent: src1.noteContent }
+  );
+  check(
+    '源码态：行号数量 = 逻辑行数，且从 1 开始',
+    src1.gutter === src1.lines && src1.gutterText === ['1', '2', '3', '4'].join(','),
+    { gutter: src1.gutter, lines: src1.lines, txt: src1.gutterText, focused: src1.focused }
+  );
+  // 源码态直接改 Markdown → Ctrl+S 落盘
+  await page.evaluate(() => {
+    const ta = document.querySelector('#srcInput');
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  });
+  await page.keyboard.type('\n\n源码新增段落');
+  await page.waitForTimeout(350);
+  const srcDirty = await page.evaluate(() => ({
+    state: document.querySelector('#saveState').dataset.state,
+    text: document.querySelector('#saveText').textContent,
+    gutter: document.querySelectorAll('#srcPane .src-gutter span').length,
+    value: document.querySelector('#srcInput').value,
+  }));
+  await page.keyboard.press('Control+s');
+  await page.waitForTimeout(800);
+  const srcSaved = await page.evaluate(
+    async (id) => (await (await fetch('/api/notes/' + id)).json()).content,
+    noteId
+  );
+  check(
+    '源码态输入标为未保存并 Ctrl+S 落盘，行号随逻辑行数更新',
+    srcDirty.state === 'dirty' &&
+      srcSaved.includes('源码新增段落') &&
+      srcSaved.includes('# 我的标题') &&
+      srcSaved === srcDirty.value &&
+      srcDirty.gutter === srcSaved.split('\n').length,
+    { state: srcDirty.state, gutter: srcDirty.gutter, savedLines: srcSaved.split('\n').length, saved: srcSaved }
+  );
+  // Ctrl+E 切回编辑：文本回填 Vditor
   await page.keyboard.press('Control+e');
   await page.waitForTimeout(600);
-  const pv = await page.evaluate(() => ({
-    previewHidden: document.querySelector('#preview').hidden,
-    toolsHidden: document.querySelector('#mdTools').hidden,
+  const backToIr = await page.evaluate(() => {
+    const pre = document.querySelector('#edVditor .vditor-ir pre.vditor-reset');
+    const btn = document.querySelector('#sourceBtn');
+    return {
+      srcHidden: document.querySelector('#srcPane').hidden,
+      edHidden: document.querySelector('#edWrap').hidden,
+      pressed: btn.getAttribute('aria-pressed'),
+      on: btn.classList.contains('is-on'),
+      text: pre ? pre.innerText : '',
+    };
+  });
+  check(
+    'Ctrl+E 返回编辑态：纯文本隐藏、Vditor 可见、按钮取消激活',
+    backToIr.srcHidden && !backToIr.edHidden && backToIr.pressed === 'false' && !backToIr.on,
+    backToIr
+  );
+  check('切回编辑后 Vditor 拿到的是源码里改过的内容', backToIr.text.includes('源码新增段落'), backToIr.text.slice(0, 160));
+  // Ctrl+E 也能进入源码模式
+  await page.keyboard.press('Control+e');
+  await page.waitForTimeout(500);
+  const srcAgain = await page.evaluate(() => ({
     edHidden: document.querySelector('#edWrap').hidden,
-    h: document.querySelector('#preview h1')?.textContent,
-    tag: document.querySelector('#preview .md-tag')?.dataset.tag,
-    img: document.querySelector('#preview img') ? true : false,
+    toolsHidden: document.querySelector('#mdTools').hidden,
+    value: document.querySelector('#srcInput')?.value || '',
   }));
-  check('预览显示、工具条隐藏、编辑区隐藏', !pv.previewHidden && pv.toolsHidden && pv.edHidden, pv);
-  check('预览渲染标题与 #标签', pv.h === '我的标题' && pv.tag === '工作', pv);
+  check(
+    'Ctrl+E 进入源码模式，文本与刚编辑的内容一致',
+    srcAgain.edHidden && srcAgain.toolsHidden && srcAgain.value.includes('源码新增段落'),
+    { edHidden: srcAgain.edHidden, toolsHidden: srcAgain.toolsHidden, tail: srcAgain.value.slice(-40) }
+  );
+  await page.click('#sourceBtn');
+  await page.waitForTimeout(400);
+  check(
+    '再点按钮回到编辑态',
+    await page.evaluate(
+      () =>
+        document.querySelector('#srcPane').hidden === true && document.querySelector('#edWrap').hidden === false
+    )
+  );
+  // 空笔记：源码态保留占位文案
+  await page.click('#newBtn');
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Control+e');
+  await page.waitForTimeout(500);
+  const srcEmpty = await page.evaluate(() => {
+    const ta = document.querySelector('#srcInput');
+    return { value: ta ? ta.value : null, placeholder: ta ? ta.placeholder : '', visible: ta ? ta.offsetHeight > 0 : false };
+  });
+  check(
+    '空笔记源码态：文本为空且保留占位文案',
+    srcEmpty.visible && srcEmpty.value === '' && srcEmpty.placeholder === '第一行是标题，往下写正文。',
+    srcEmpty
+  );
   await page.keyboard.press('Control+e');
   await page.waitForTimeout(400);
 
@@ -522,11 +665,20 @@ async function main() {
   }
   await page.keyboard.press('Control+e');
   await page.waitForTimeout(600);
-  const imgOk = await page.evaluate(() => {
-    const img = document.querySelector('#preview img');
-    return img ? { complete: img.complete, w: img.naturalWidth, src: img.getAttribute('src') } : null;
+  const imgSrc = await page.evaluate(() => {
+    const ta = document.querySelector('#srcInput');
+    return { edHidden: document.querySelector('#edWrap').hidden, value: ta ? ta.value : '' };
   });
-  check('预览里图片能加载', !!imgOk && imgOk.complete && imgOk.w > 0, imgOk);
+  check(
+    '源码模式里能看到刚插入的 attachments 图片路径',
+    imgSrc.edHidden && /!\[[^\]]*\]\(\/attachments\/[^)]+\)/.test(imgSrc.value),
+    imgSrc.value.slice(0, 200)
+  );
+  const imgRef = imgSrc.value.match(/!\[[^\]]*\]\((\/attachments\/[^)]+)\)/);
+  if (imgRef) {
+    const stImg = await page.evaluate(async (u) => (await fetch(u)).status, imgRef[1]);
+    check('源码里的图片地址可直接访问', stImg === 200, stImg);
+  }
   await page.keyboard.press('Control+e');
   await page.waitForTimeout(400);
 
@@ -674,14 +826,141 @@ async function main() {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(200);
 
-  console.log('\n[10] 目录新建与移动');
-  await page.click('#newDirBtn');
-  await page.waitForTimeout(200);
-  await page.fill('#newDirInput', '测试目录/子');
+  console.log('\n[10] 左侧目录 UI：搜索框 / 收起展开全部 / 目录行 + 新建子目录');
+  const railUi = await page.evaluate(() => ({
+    searchPh: document.querySelector('#railSearch').placeholder,
+    searchLabel: document.querySelector('#railSearch').getAttribute('aria-label'),
+    newDirBtn: !!document.querySelector('#newDirBtn'),
+    foldBtn: !!document.querySelector('#foldAllBtn'),
+    unfoldBtn: !!document.querySelector('#unfoldAllBtn'),
+    foldTitle: document.querySelector('#foldAllBtn')?.title,
+    unfoldTitle: document.querySelector('#unfoldAllBtn')?.title,
+    foldIcon: document.querySelector('#foldAllBtn use')?.getAttribute('href'),
+    unfoldIcon: document.querySelector('#unfoldAllBtn use')?.getAttribute('href'),
+    treeText: document.querySelector('#tree').innerText,
+  }));
+  check(
+    '搜索框 placeholder 为「搜索…」',
+    railUi.searchPh === '搜索…' && railUi.searchLabel === '搜索笔记',
+    railUi.searchPh
+  );
+  check(
+    '树头去掉「+ 目录」按钮，改为收起全部 / 展开全部两个独立图标按钮',
+    !railUi.newDirBtn &&
+      railUi.foldBtn &&
+      railUi.unfoldBtn &&
+      railUi.foldTitle === '收起全部' &&
+      railUi.unfoldTitle === '展开全部' &&
+      railUi.foldIcon === '#i-chevrons-down-up' &&
+      railUi.unfoldIcon === '#i-chevrons-up-down',
+    railUi
+  );
+  check('目录树里不再出现「空目录」文字', !railUi.treeText.includes('空目录'), railUi.treeText.slice(0, 160));
+  await page.click('#foldAllBtn');
+  await page.waitForTimeout(300);
+  const folded = await page.evaluate(() => ({
+    open: document.querySelectorAll('.tree-dir.is-open').length,
+    total: document.querySelectorAll('.tree-dir').length,
+  }));
+  check('收起全部：所有目录折叠', folded.total > 0 && folded.open === 0, folded);
+  await page.click('#unfoldAllBtn');
+  await page.waitForTimeout(300);
+  const unfolded = await page.evaluate(() => ({
+    open: document.querySelectorAll('.tree-dir.is-open').length,
+    closed: document.querySelectorAll('.tree-dir:not(.is-open)').length,
+  }));
+  check('展开全部：所有目录展开', unfolded.open > 0 && unfolded.closed === 0, unfolded);
+
+  // 目录行 + 号 → 在该目录下就地新建子目录：Esc 取消不建目录
+  await page.hover('.tree-dir[data-dir="notes"]');
+  await page.click('.tree-dir[data-dir="notes"] .row-add');
+  await page.waitForTimeout(300);
+  const rowAdd = await page.evaluate(() => {
+    const i = document.querySelector('.newdir-input');
+    const add = document.querySelector('.tree-dir[data-dir="notes"] .row-add');
+    return {
+      exists: !!i,
+      focused: document.activeElement === i,
+      placeholder: i ? i.placeholder : '',
+      parent: i ? i.dataset.parent : '',
+      title: add?.title,
+      aria: add?.getAttribute('aria-label'),
+    };
+  });
+  check(
+    '目录行 + 号：title「新建子目录」并就地出现子目录输入行（自动聚焦）',
+    rowAdd.exists &&
+      rowAdd.focused &&
+      rowAdd.parent === 'notes' &&
+      rowAdd.placeholder === '子目录名，可用 / 分层' &&
+      rowAdd.title === '新建子目录' &&
+      rowAdd.aria === '在 notes 下新建子目录',
+    rowAdd
+  );
+  await page.keyboard.type('不该建');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  const escCancel = await page.evaluate(async () => {
+    const roots = (await (await fetch('/api/tree')).json()).roots;
+    const notes = roots.find((r) => r.path === 'notes');
+    return { input: !!document.querySelector('.newdir-input'), dirs: notes.dirs.map((d) => d.path) };
+  });
+  check('子目录输入行 Esc 取消，不创建目录', !escCancel.input && !escCancel.dirs.includes('notes/不该建'), escCancel);
+
+  // Enter 确认：支持 a/b 嵌套（点 inbox 的 + 输入 测试目录/子 → inbox/测试目录/子）
+  await page.hover('.tree-dir[data-dir="inbox"]');
+  await page.click('.tree-dir[data-dir="inbox"] .row-add');
+  await page.waitForTimeout(300);
+  await page.keyboard.type('测试目录/子');
   await page.keyboard.press('Enter');
-  await page.waitForTimeout(600);
-  const dirShown = await page.evaluate(() => document.querySelector('#tree').innerText.includes('测试目录'));
-  check('新建分级目录', dirShown);
+  await page.waitForTimeout(800);
+  const createdDir = await page.evaluate(async () => {
+    const roots = (await (await fetch('/api/tree')).json()).roots;
+    const inbox = roots.find((r) => r.path === 'inbox');
+    const a = inbox.dirs.find((d) => d.path === 'inbox/测试目录');
+    return {
+      hasParent: !!a,
+      hasChild: !!a && a.dirs.some((d) => d.path === 'inbox/测试目录/子'),
+      inputClosed: !document.querySelector('.newdir-input'),
+      treeText: document.querySelector('#tree').innerText,
+    };
+  });
+  check(
+    '在 inbox 下新建分级子目录 inbox/测试目录/子，输入行关闭且树里显示',
+    createdDir.hasParent && createdDir.hasChild && createdDir.inputClosed && createdDir.treeText.includes('测试目录'),
+    createdDir.treeText.slice(0, 200)
+  );
+
+  // 去掉「+ 目录」按钮后，命令面板的「新建目录」仍走 Rail 顶部输入框（openDirInput 流程未破坏）
+  await page.keyboard.press('Control+k');
+  await page.waitForTimeout(400);
+  await page.click('.palette-item:has-text("新建目录")');
+  await page.waitForTimeout(400);
+  const topInput = await page.evaluate(() => {
+    const i = document.querySelector('#newDirInput');
+    return { exists: !!i, focused: document.activeElement === i, placeholder: i ? i.placeholder : '' };
+  });
+  check(
+    '命令面板「新建目录」仍弹出 Rail 顶部输入框并自动聚焦',
+    topInput.exists && topInput.focused && topInput.placeholder === '目录名，可用 / 分层',
+    topInput
+  );
+  await page.keyboard.type('命令建');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(800);
+  const cmdDirs = await page.evaluate(async () => {
+    const roots = (await (await fetch('/api/tree')).json()).roots;
+    const out = [];
+    const walk = (list) => list.forEach((n) => { out.push(n.path); walk(n.dirs); });
+    walk(roots);
+    return out;
+  });
+  check(
+    '顶部输入框在当前目录（prefs.dir）下建出目录',
+    cmdDirs.includes('inbox/测试目录/子/命令建'),
+    cmdDirs
+  );
+
   await resetAndOpen(page, noteId, '移动测试\n');
   await page.click('#dirPick');
   await page.waitForTimeout(300);
@@ -753,6 +1032,49 @@ async function main() {
   );
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForTimeout(500);
+
+  console.log('\n[10c] 空目录：不显示占位文字，但仍可把笔记拖进去');
+  const emptyDir = 'inbox/空拖目录';
+  await page.evaluate(
+    async (d) =>
+      fetch('/api/dirs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: d }),
+      }),
+    emptyDir
+  );
+  const emptyNoteId = await page.evaluate(async () => {
+    const r = await fetch('/api/notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dir: 'notes', content: '拖入测试笔记\n', tags: [] }),
+    });
+    return (await r.json()).id;
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(600);
+  const emptySlot = await page.evaluate(() => {
+    const slot = document.querySelector('.tree-empty-slot[data-empty-dir="inbox/空拖目录"]');
+    const r = slot ? slot.getBoundingClientRect() : null;
+    return {
+      exists: !!slot,
+      h: r ? r.height : 0,
+      text: slot ? slot.textContent.trim() : null,
+      treeText: document.querySelector('#tree').innerText,
+    };
+  });
+  check(
+    '空目录不显示「空目录」文字，但保留可放置的空白区域',
+    emptySlot.exists && emptySlot.h > 0 && emptySlot.h <= 20 && emptySlot.text === '' && !emptySlot.treeText.includes('空目录'),
+    { ...emptySlot, treeText: emptySlot.treeText.slice(0, 160) }
+  );
+  await synthDrag(page, `.tree-note[data-id="${emptyNoteId}"]`, '.tree-empty-slot[data-empty-dir="inbox/空拖目录"]', 'into');
+  const droppedDir = await page.evaluate(
+    async (id) => (await (await fetch('/api/notes/' + id)).json()).dir,
+    emptyNoteId
+  );
+  check('笔记拖进空目录仍然生效', droppedDir === 'inbox/空拖目录', droppedDir);
 
   console.log('\n[11] 命令面板');
   await resetAndOpen(page, noteId, '# 搜索关键词ZZ\n\n正文\n');

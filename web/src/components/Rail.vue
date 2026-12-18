@@ -1,15 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import {
-  allDirPaths,
   createDir,
   foldAll,
   newDraft,
-  openDirInput,
   refreshTree,
   state,
   toast,
   toggleTag,
+  unfoldAll,
 } from '../state'
 import NoteTree from './NoteTree.vue'
 
@@ -17,8 +16,7 @@ const showDirInput = ref(false)
 const dirName = ref('')
 const dirInputRef = ref<HTMLInputElement | null>(null)
 
-const anyOpen = computed(() => allDirPaths(state.roots).some((p) => !state.prefs.collapsed[p]))
-
+// 命令面板 / DirPop「新建目录…」通过 state.dirInputNonce 唤出顶部输入框（在当前目录下建目录）
 watch(
   () => state.dirInputNonce,
   () => {
@@ -34,10 +32,6 @@ function onSearch() {
 
 function onNew() {
   newDraft().catch((e: any) => toast('新建失败：' + (e?.message || e)))
-}
-
-function startDirInput() {
-  openDirInput()
 }
 
 function finishDir(ok: boolean) {
@@ -86,8 +80,8 @@ function toggleSettingsBtn() {
         id="railSearch"
         v-model="state.railSearch"
         type="search"
-        placeholder="筛选笔记…"
-        aria-label="筛选笔记"
+        placeholder="搜索…"
+        aria-label="搜索笔记"
         @input="onSearch"
       />
     </div>
@@ -104,18 +98,22 @@ function toggleSettingsBtn() {
         <span>目录</span>
         <span class="grow"></span>
         <button
-          class="mini"
+          class="mini fold-btn"
           id="foldAllBtn"
-          :title="anyOpen ? '全部折叠 / 全部展开' : '全部折叠 / 全部展开'"
-          :aria-label="anyOpen ? '全部折叠' : '全部展开'"
-          :data-act="anyOpen ? 'fold' : 'unfold'"
+          title="收起全部"
+          aria-label="收起全部"
           @click="foldAll()"
         >
-          {{ anyOpen ? '收起' : '展开' }}
+          <svg class="i"><use href="#i-chevrons-down-up"></use></svg>
         </button>
-        <button class="mini" id="newDirBtn" @click="startDirInput">
-          <svg class="i" style="width:12px;height:12px"><use href="#i-plus"></use></svg>
-          目录
+        <button
+          class="mini fold-btn"
+          id="unfoldAllBtn"
+          title="展开全部"
+          aria-label="展开全部"
+          @click="unfoldAll()"
+        >
+          <svg class="i"><use href="#i-chevrons-up-down"></use></svg>
         </button>
       </div>
 
@@ -135,7 +133,7 @@ function toggleSettingsBtn() {
 
       <div id="tree">
         <NoteTree v-if="state.roots.length" :nodes="state.roots" :depth="0" />
-        <div v-else class="tree-empty">还没有目录。点右上「+ 目录」建一个。</div>
+        <div v-else class="tree-empty">还没有目录。在目录上点 + 新建子目录。</div>
       </div>
     </div>
 

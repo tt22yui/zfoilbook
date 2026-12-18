@@ -8,14 +8,13 @@ import {
   onEditorInput,
   removeTag,
   resolvedTheme,
-  selectTag,
   state,
   toast,
   addTag,
   type EditorApi,
 } from '../state'
+import type { Note } from '../types'
 import { api as http } from '../api'
-import { renderDoc } from '../lib/markdown'
 import { fullTime, words } from '../lib/utils'
 import { insertImage, runAction, type MdAction, type TableSize } from './editor/commands'
 
@@ -23,6 +22,7 @@ const mountRef = ref<HTMLElement | null>(null)
 const tagInput = ref('')
 const tagInputRef = ref<HTMLInputElement | null>(null)
 const imgPickRef = ref<HTMLInputElement | null>(null)
+const srcRef = ref<HTMLTextAreaElement | null>(null)
 
 let vd: Vditor | null = null
 let ready = false
@@ -36,7 +36,108 @@ const currentDir = computed(() => {
 })
 const metaCreated = computed(() => (state.note ? fullTime(state.note.created) : '—'))
 const metaWords = computed(() => (state.note ? words(state.note.content) : 0))
-const previewHTML = computed(() => renderDoc(state.note?.content || ''))
+
+/* ---------------- 源码模式（可直接编辑的 Markdown 纯文本） ---------------- */
+
+/** 纯文本区当前文本：源码态下它就是「编辑器的值」（getValue / commit / print 都走这里） */
+const srcText = ref('')
+/** 每条逻辑行占几个视觉行（软换行后仍要对齐行号） */
+const gutterRows = ref<number[]>([])
+/** 单行像素高度（从计算样式量出来，行号与文本才能完全对齐） */
+const srcLH = ref(24)
+/** 行号 gutter 的滚动偏移 */
+const gutterShift = ref(0)
+/** 进入源码态时的笔记标识：切笔记后旧文本已过期，不能再回填到 Vditor */
+let srcOwner = ''
+
+function noteKey(n: Note | null): string {
+  if (!n) return ''
+  return n.draft ? 'draft:' + (n.dir || '') : 'note:' + n.id
+}
+
+/** 从 state.note.content 初始化源码文本（进入源码态 / 源码态下换笔记） */
+function loadSource() {
+  const n = state.note
+  const raw = n?.content || ''
+  // Vditor / Lute 会把空文档规范化成 "\n"：纯文本区按「空」处理，才显得出占位文案
+  const text = raw.trim() ? raw : ''
+  if (n && n.content !== text) n.content = text
+  srcText.value = text
+  srcOwner = noteKey(n)
+  gutterShift.value = 0
+  nextTick(() => {
+    const ta = srcRef.value
+    if (!ta) return
+    ta.scrollTop = 0
+    growSource()
+    updateGutter()
+    ta.focus()
+  })
+}
+
+/** 纯文本区随内容自动增高，让整页自然滚动（不出现内部滚动条） */
+function growSource() {
+  const ta = srcRef.value
+  if (!ta) return
+  ta.style.height = 'auto'
+  ta.style.height = ta.scrollHeight + 'px'
+}
+
+/**
+ * 重算每条逻辑行占几个视觉行。
+ * textarea 会把长行软换行，直接按行数排行号会错位，所以用一个隐藏镜像 div
+ * （同宽度 / 同字体 / 同换行规则）逐行量高度，换成「占几行」再给行号定高。
+ */
+function updateGutter() {
+  const ta = srcRef.value
+  if (!ta) return
+  const cs = getComputedStyle(ta)
+  const lh = parseFloat(cs.lineHeight) || 24
+  srcLH.value = lh
+  const width = ta.clientWidth || 320
+  const mirror = document.createElement('div')
+  mirror.style.cssText =
+    'position:absolute;left:-9999px;top:0;visibility:hidden;box-sizing:border-box;padding:0;margin:0;' +
+    'white-space:pre-wrap;overflow-wrap:break-word;word-break:break-word;' +
+    `width:${width}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};` +
+    `line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};`
+  document.body.appendChild(mirror)
+  const lines = srcText.value.split('\n')
+  const rows: number[] = []
+  for (const line of lines) {
+    mirror.textContent = line === '' ? '\u200b' : line
+    const h = mirror.getBoundingClientRect().height
+    rows.push(Math.max(1, Math.round(h / lh)))
+  }
+  mirror.remove()
+  gutterRows.value = rows
+}
+
+function onSrcInput(e: Event) {
+  const ta = e.target as HTMLTextAreaElement
+  srcText.value = ta.value
+  // 与 IR 编辑同一条路径：写回 state.note.content 并标 dirty / 保存状态
+  onEditorInput(ta.value)
+  growSource()
+  updateGutter()
+}
+
+function onSrcScroll() {
+  const ta = srcRef.value
+  gutterShift.value = ta ? ta.scrollTop : 0
+}
+
+/** 光标离开纯文本区也落盘一次，体验与 IR 编辑一致 */
+function onSrcBlur() {
+  if (!state.sourceMode) return
+  if (state.dirty || hasPendingEdit()) void commit()
+}
+
+function onWinResize() {
+  if (!state.sourceMode) return
+  growSource()
+  updateGutter()
+}
 
 function themePair(t: 'dark' | 'light'): ['dark' | 'classic', string] {
   return t === 'dark' ? ['dark', 'dark'] : ['classic', 'light']
@@ -62,6 +163,8 @@ function loadNote() {
 
 const api: EditorApi = {
   getValue() {
+    // 源码态下纯文本区才是「当前值」：commit / saveNow / printNote 都要拿到它
+    if (state.sourceMode) return srcText.value
     if (vd && ready) {
       try {
         return vd.getValue()
@@ -72,9 +175,21 @@ const api: EditorApi = {
     return state.note?.content || ''
   },
   setValue(v: string) {
+    if (state.sourceMode) {
+      srcText.value = v
+      nextTick(() => {
+        growSource()
+        updateGutter()
+      })
+      return
+    }
     if (vd && ready) vd.setValue(v, true)
   },
   focus() {
+    if (state.sourceMode) {
+      srcRef.value?.focus()
+      return
+    }
     if (vd && ready) vd.focus()
   },
   runAction(kind: string, arg?: TableSize) {
@@ -93,7 +208,7 @@ const api: EditorApi = {
 }
 
 function onEditorFocusOut(e: FocusEvent) {
-  if (!ready || !state.note || state.preview) return
+  if (!ready || !state.note || state.sourceMode) return
   const root = mountRef.value
   if (!root) return
   const next = e.relatedTarget as Node | null
@@ -104,6 +219,7 @@ function onEditorFocusOut(e: FocusEvent) {
 
 onMounted(() => {
   bindEditor(api)
+  window.addEventListener('resize', onWinResize)
   if (!mountRef.value) return
   mountRef.value.addEventListener('focusout', onEditorFocusOut)
   const theme = resolvedTheme()
@@ -194,9 +310,9 @@ onMounted(() => {
       ready = true
       applyTheme()
       loadNote()
-      if (state.note && !state.preview) {
+      if (state.note && !state.sourceMode) {
         setTimeout(() => {
-          if (!state.preview && state.note) vd?.focus()
+          if (!state.sourceMode && state.note) vd?.focus()
         }, 30)
       }
     },
@@ -208,10 +324,38 @@ watch(
   () => {
     if (!ready) return
     loadNote()
+    // 源码态下换笔记：直接换纯文本内容，不要把旧文本回填到 Vditor
+    if (state.sourceMode) loadSource()
+  }
+)
+
+watch(
+  () => state.sourceMode,
+  (on) => {
+    if (on) {
+      loadSource()
+      return
+    }
+    // 离开源码态：把纯文本回填 Vditor，IR 编辑继续在同一份内容上
+    const text = srcText.value
+    srcText.value = ''
+    gutterRows.value = []
+    gutterShift.value = 0
+    if (!vd || !ready) return
+    // 切笔记导致的退出（notes 换了人）不能用旧文本覆盖新笔记
+    if (noteKey(state.note) !== srcOwner) return
+    srcOwner = ''
+    vd.setValue(text, true)
+    if (state.note) {
+      // 与 loadNote 一样，把 Lute 规范化后的文本当作当前基线
+      const norm = vd.getValue()
+      if (state.note.content !== norm) state.note.content = norm
+    }
   }
 )
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', onWinResize)
   mountRef.value?.removeEventListener('focusout', onEditorFocusOut)
   bindEditor(null)
   ready = false
@@ -220,17 +364,6 @@ onBeforeUnmount(() => {
     vd = null
   }
 })
-
-function onPreviewClick(e: MouseEvent) {
-  const t = (e.target as HTMLElement).closest('.md-tag') as HTMLElement | null
-  if (!t) return
-  e.preventDefault()
-  const tag = t.dataset.tag || ''
-  if (!tag) return
-  state.view = 'editor'
-  selectTag(tag)
-  toast('按标签筛选：#' + tag)
-}
 
 function onTagKey(e: KeyboardEvent) {
   const input = tagInputRef.value
@@ -344,15 +477,43 @@ async function onPickImages(e: Event) {
       </template>
 
       <!-- 编辑器容器始终挂载：Vditor 实例只建一次，切笔记只换值 -->
-      <div class="ed" id="edWrap" :hidden="state.preview">
+      <div class="ed" id="edWrap" :hidden="state.sourceMode">
         <div ref="mountRef" class="ed-vditor" id="edVditor"></div>
       </div>
 
-      <div v-if="state.note" class="md" id="preview" :hidden="!state.preview" @click="onPreviewClick" v-html="previewHTML"></div>
+      <!-- 源码模式：可直接编辑的 Markdown 纯文本 + 行号 -->
+      <div v-if="state.note" class="src" id="srcPane" :hidden="!state.sourceMode">
+        <div class="src-wrap" id="srcWrap">
+          <div class="src-gutter" aria-hidden="true">
+            <div class="src-gutter-inner" :style="{ transform: 'translateY(' + -gutterShift + 'px)' }">
+              <span
+                v-for="(rows, i) in gutterRows"
+                :key="i"
+                :style="{ height: rows * srcLH + 'px', lineHeight: srcLH + 'px' }"
+                >{{ i + 1 }}</span
+              >
+            </div>
+          </div>
+          <textarea
+            ref="srcRef"
+            id="srcInput"
+            class="src-text"
+            :value="srcText"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            placeholder="第一行是标题，往下写正文。"
+            aria-label="Markdown 源码"
+            @input="onSrcInput"
+            @blur="onSrcBlur"
+            @scroll="onSrcScroll"
+          ></textarea>
+        </div>
+      </div>
 
       <div v-if="state.note" class="editor-hint">
         <span><kbd>Ctrl</kbd>+<kbd>K</kbd> 搜索</span>
-        <span><kbd>Ctrl</kbd>+<kbd>E</kbd> 预览</span>
+        <span><kbd>Ctrl</kbd>+<kbd>E</kbd> {{ state.sourceMode ? '返回编辑' : '源码模式' }}</span>
         <span><kbd>Ctrl</kbd>+<kbd>S</kbd> 立即保存</span>
         <span>图片按钮选图 / 粘贴截图 → attachments/</span>
       </div>

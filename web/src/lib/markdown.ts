@@ -1,6 +1,7 @@
 import { escHTML } from './utils'
 
-// 预览用的迷你 Markdown 渲染器（与原型一致；编辑态由 Vditor IR 渲染）
+// 迷你 Markdown 渲染器：给打印视图（#printDoc）渲染当前笔记用
+// （编辑态由 Vditor IR 渲染，源码模式是纯文本，不再走这里）
 function escAttr(s: string): string {
   return escHTML(s).replace(/'/g, '&#39;')
 }
