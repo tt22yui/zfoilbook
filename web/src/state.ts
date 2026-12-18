@@ -49,7 +49,7 @@ export const state = reactive({
   dirInputNonce: 0,
   printHTML: '',
   ctxMenu: { show: false, x: 0, y: 0, id: '', dir: '', title: '' },
-  version: '0.1.7',
+  version: '0.1.8',
 })
 
 /* ---------------- editor binding ---------------- */
