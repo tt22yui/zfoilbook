@@ -48,7 +48,7 @@ On desktop the screen does two things: folders on the left, writing on the right
 - **3 New note**: created in the selected folder (shortcut `N`).
 - **4 Folder tree**: nested folders collapse, drag to reorder or move across folders; right-click a note to duplicate or delete.
 - **5 Tag cloud**: `#tags` are parsed automatically; click to filter, click again to clear.
-- **6 Topbar**: `[=]` sidebar toggle · breadcrumb · Markdown toolbar (bold, italic, heading 1–5, quote, unordered/ordered list, code, link, image, table) · save button (Saved / Save / Saving… / Empty) · new, print, preview/edit, move to trash; in the trash view it becomes "Back to notes".
+- **6 Topbar**: `[=]` sidebar toggle · Markdown toolbar (bold, italic, heading 1–5, quote, unordered/ordered list, code, link, image, table) · save button (Saved / Save / Saving… / Empty) · new, print, preview/edit, move to trash; in the trash view it becomes "Back to notes".
 - **7 Meta**: folder (click to open "Move to"), created time, word count.
 - **8 Tag editor**: add or remove tags for the current note.
 - **9 Editor**: Vditor IR live render, `Ctrl+E` toggles read-only preview.

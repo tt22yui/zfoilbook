@@ -15,13 +15,6 @@ import EditorToolbar from './EditorToolbar.vue'
 import type { MdAction, TableSize } from './editor/commands'
 
 const hasNote = computed(() => state.view === 'editor' && !!state.note)
-const showCrumb = computed(() => hasNote.value || state.view === 'trash')
-const crumbPath = computed(() => {
-  if (state.view === 'trash') return '回收站'
-  const n = state.note
-  if (!n) return ''
-  return n.dir || state.prefs.dir || 'inbox'
-})
 const saveTitle = computed(() => `每 ${state.prefs.autosaveMin} 分钟自动保存，光标离开编辑器时立即保存`)
 
 // 保存按钮文案随状态切换；宽度由 CSS min-width 固定，避免顶栏工具条左右跳
@@ -79,10 +72,6 @@ function toggleRail() {
       <svg class="i"><use href="#i-menu"></use></svg>
     </button>
 
-    <div class="crumb" id="crumb" :hidden="!showCrumb">
-      <span class="dot"></span>
-      <span id="crumbPath">{{ crumbPath }}</span>
-    </div>
     <div class="grow"></div>
 
     <EditorToolbar :hidden="!hasNote || state.preview" @action="onAction" />
