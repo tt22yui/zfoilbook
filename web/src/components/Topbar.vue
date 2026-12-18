@@ -12,6 +12,7 @@ import {
   toggleSource,
 } from '../state'
 import EditorToolbar from './EditorToolbar.vue'
+import ExportMenu from './ExportMenu.vue'
 import type { MdAction, TableSize } from './editor/commands'
 
 const hasNote = computed(() => state.view === 'editor' && !!state.note)
@@ -100,6 +101,7 @@ function toggleRail() {
         <svg class="i"><use href="#i-plus"></use></svg>
       </button>
       <span id="noteActions" :hidden="!hasNote">
+        <ExportMenu />
         <button class="icon-btn" id="printBtn" title="打印" aria-label="打印" @click="onPrint">
           <svg class="i"><use href="#i-print"></use></svg>
         </button>

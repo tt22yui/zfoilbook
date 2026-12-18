@@ -1,7 +1,7 @@
 import { nextTick, reactive } from 'vue'
 import { api } from './api'
 import type { Note, NoteMeta, Prefs, TagCount, ThemePref, TrashItem, TreeNode } from './types'
-import { hhmm } from './lib/utils'
+import { hhmm, safeFileName, titleOf } from './lib/utils'
 import { renderDoc } from './lib/markdown'
 
 export interface EditorApi {
@@ -471,6 +471,77 @@ export async function printNote() {
   state.printHTML = renderDoc(content)
   await nextTick()
   window.print()
+}
+
+/* ---------------- 导出（Markdown / PDF） ---------------- */
+
+/** 当前最新正文：编辑器优先（源码模式就是纯文本区内容），没绑定时回退 state.note.content */
+function latestContent(n: Note): string {
+  return editorApi ? editorApi.getValue() : n.content
+}
+
+/**
+ * 当前笔记标题（导出文件名 / 打印默认文件名用）。
+ * 取正文第一个非空行剥掉 Markdown 标记，再由 safeFileName 去掉非法文件名字符。
+ */
+export function exportTitle(): string {
+  const n = state.note
+  if (!n) return ''
+  return safeFileName(titleOf(latestContent(n)))
+}
+
+/**
+ * 导出当前笔记为 Markdown 文件：直接下载最新的 Markdown 正文（不含 front matter）。
+ * 不改动 dirty / 保存状态，也不会触发保存。
+ * @returns 实际下载的文件名；没有打开笔记或下载失败时返回 null
+ */
+export async function exportNoteMarkdown(): Promise<string | null> {
+  const n = state.note
+  if (!n) return null
+  const content = latestContent(n)
+  const filename = safeFileName(titleOf(content)) + '.md'
+  try {
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    a.style.display = 'none'
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    // 下载是异步启动的，URL 稍后再释放，避免过早回收让下载拿不到数据
+    setTimeout(() => URL.revokeObjectURL(url), 2000)
+    toast('已导出 ' + filename)
+    return filename
+  } catch (e: any) {
+    toast('导出失败：' + (e?.message || e))
+    return null
+  }
+}
+
+/**
+ * 导出当前笔记为 PDF：复用打印管线（#printDoc）。
+ * 打印前把 document.title 临时设为笔记标题，作为浏览器「另存为 PDF」的默认文件名，
+ * 打印返回后在 finally 里恢复原标题。
+ */
+export async function exportNotePdf(): Promise<void> {
+  const n = state.note
+  if (!n) return
+  const content = latestContent(n)
+  const title = safeFileName(titleOf(content))
+  state.printHTML = renderDoc(content)
+  await nextTick()
+  const prevTitle = document.title
+  document.title = title
+  toast('目标打印机选「另存为 PDF」，文件名默认 ' + title)
+  // 给 toast 一帧时间画出来，再打开打印对话框（window.print 会阻塞主线程）
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  try {
+    window.print()
+  } finally {
+    document.title = prevTitle
+  }
 }
 
 /** 切换源码模式：进入前先把最新编辑落盘，源码文本由 Editor 从 state.note.content 初始化 */

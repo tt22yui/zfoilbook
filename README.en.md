@@ -36,6 +36,7 @@ it with `git` whenever you like, or open it directly in Obsidian or VSCode.
 - [x] Image button opens your photo album / file picker and inserts the chosen images directly (always on a new line); pasted screenshots are also saved to `attachments/`
 - [x] Dark / light / auto (follow system) themes
 - [x] Print button in the top-right corner with a print stylesheet for the current note
+- [x] Export menu in the topbar (download arrow next to New): export Markdown (`.md`, downloads the current note as-is, file name = sanitized note title) or PDF (reuses the print stylesheet; the page title is temporarily set to the note title so "Save as PDF" in the print dialog defaults to it)
 - [x] One container; up and running with a single docker command
 
 ## UI map
@@ -49,7 +50,7 @@ On desktop the screen does two things: folders on the left, writing on the right
 - **3 New note**: created in the selected folder (shortcut `N`).
 - **4 Folder tree**: nested folders collapse, drag to reorder or move across folders; the `+` on a folder row creates a subfolder in place (use `/` in the input to nest); two icon buttons in the tree header collapse / expand everything; right-click a note to duplicate or delete.
 - **5 Tag cloud**: `#tags` are parsed automatically; click to filter, click again to clear.
-- **6 Topbar**: `[=]` sidebar toggle · Markdown toolbar (bold, italic, heading 1–5, quote, unordered/ordered list, code, link, image, table) · save button (Saved / Save / Saving… / Empty) · new, print, source mode, move to trash; in the trash view it becomes "Back to notes".
+- **6 Topbar**: `[=]` sidebar toggle · Markdown toolbar (bold, italic, heading 1–5, quote, unordered/ordered list, code, link, image, table) · save button (Saved / Save / Saving… / Empty) · new, export (Markdown / PDF), print, source mode, move to trash; in the trash view it becomes "Back to notes".
 - **7 Meta**: folder (click to open "Move to"), created time, word count.
 - **8 Tag editor**: add or remove tags for the current note.
 - **9 Editor**: Vditor IR live render, `Ctrl+E` toggles source mode (plain-text editing, monospace + line numbers).
@@ -71,7 +72,7 @@ Overlays and popups:
 | <img src="docs/screenshots/context-menu.png" width="440"> | **Note context menu** · right-click a note in the tree<br>Duplicate (creates a ` - 复制` copy in the same folder), Delete (goes straight to trash, toast offers Undo) |
 | <img src="docs/screenshots/trash.png" width="440"> | **Trash view** · Settings → Trash<br>Takes over the main area; notes can be restored within 30 days or deleted permanently (with a second confirmation) |
 
-Other overlays: heading menu (toolbar `H`, levels 1–5 and paragraph), move-to-folder (folder button at top of editor, includes new folder…), About & shortcuts (Settings → About & shortcuts), confirm dialog, toast, print view (print button, renders only the current note).
+Other overlays: heading menu (toolbar `H`, levels 1–5 and paragraph), export menu (topbar download arrow: `.md` downloads the raw note, `.pdf` goes through the print pipeline and you pick "Save as PDF" in the dialog), move-to-folder (folder button at top of editor, includes new folder…), About & shortcuts (Settings → About & shortcuts), confirm dialog, toast, print view (print button, renders only the current note).
 
 ## Quick start
 

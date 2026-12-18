@@ -16,6 +16,7 @@
  * 目录新建/移动、目录树拖拽排序（笔记重排、跨目录、目录跨父移动）、
  * 命令面板搜索、离开页面时落盘。
  */
+const fs = require('fs');
 const { chromium } = require('playwright-core');
 
 const BASE = process.env.ZFOOK_BASE || 'http://127.0.0.1:8080';
@@ -1257,6 +1258,219 @@ async function main() {
   await page.waitForTimeout(600);
   const leaveSaved = await page.evaluate(async (id) => (await (await fetch('/api/notes/' + id)).json()).content, noteId);
   check('未等防抖直接刷新，内容已落盘', leaveSaved.includes('LEAVE'), leaveSaved);
+
+  console.log('\n[13] 导出 Markdown / PDF');
+  const expMd = '# 项目复盘 · 2026\n\n正文第一段\n\n- 列表项\n';
+  await resetAndOpen(page, noteId, expMd);
+  // 先让编辑器内容落盘：导出取的是编辑器最新值，应与落盘内容逐字一致
+  await page.keyboard.press('Control+s');
+  await page.waitForTimeout(700);
+  const expBtn = await page.evaluate(() => {
+    const b = document.querySelector('#exportBtn');
+    if (!b) return null;
+    const box = b.closest('#noteActions');
+    return {
+      inNoteActions: !!box,
+      isFirst: !!box && box.firstElementChild === b,
+      title: b.getAttribute('title'),
+      aria: b.getAttribute('aria-label'),
+      haspopup: b.getAttribute('aria-haspopup'),
+      expanded: b.getAttribute('aria-expanded'),
+      icon: b.querySelector('use')?.getAttribute('href'),
+      open: b.classList.contains('is-open'),
+    };
+  });
+  check(
+    '导出按钮：在 #noteActions 首位，title/aria-label 为「导出」，图标 #i-download，默认收起',
+    !!expBtn &&
+      expBtn.inNoteActions &&
+      expBtn.isFirst &&
+      expBtn.title === '导出' &&
+      expBtn.aria === '导出' &&
+      expBtn.haspopup === 'menu' &&
+      expBtn.expanded === 'false' &&
+      !expBtn.open &&
+      expBtn.icon === '#i-download',
+    expBtn
+  );
+
+  await page.click('#exportBtn');
+  await page.waitForTimeout(250);
+  const expMenu = await page.evaluate(() => {
+    const m = document.querySelector('#exportMenu');
+    const b = document.querySelector('#exportBtn');
+    if (!m) return { missing: true };
+    const r = m.getBoundingClientRect();
+    return {
+      role: m.getAttribute('role'),
+      items: [...m.querySelectorAll('[data-export]')].map((e) => e.dataset.export),
+      head: (m.querySelector('.exp-head')?.innerText || '').replace(/\s+/g, ' ').trim(),
+      foot: (m.querySelector('.exp-foot')?.innerText || '').replace(/\s+/g, ' ').trim(),
+      expanded: b.getAttribute('aria-expanded'),
+      open: b.classList.contains('is-open'),
+      width: Math.round(r.width),
+      inView: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1,
+    };
+  });
+  check(
+    '导出菜单：role=menu，含 md / pdf 两项，头部显示笔记标题，视口内',
+    !expMenu.missing &&
+      expMenu.role === 'menu' &&
+      expMenu.items.join(',') === 'md,pdf' &&
+      expMenu.head.includes('项目复盘 · 2026') &&
+      expMenu.head.includes('导出当前笔记') &&
+      expMenu.expanded === 'true' &&
+      expMenu.open &&
+      expMenu.width > 200 &&
+      expMenu.width <= 244 &&
+      expMenu.inView,
+    expMenu
+  );
+  check('导出菜单底部提示 PDF 保存方式', /另存为 PDF|文件名用笔记标题/.test(expMenu.foot || ''), expMenu.foot);
+
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(250);
+  check(
+    '导出菜单：Esc 关闭',
+    await page.evaluate(() => !document.querySelector('#exportMenu') && document.querySelector('#exportBtn').getAttribute('aria-expanded') === 'false')
+  );
+
+  await page.click('#exportBtn');
+  await page.waitForTimeout(200);
+  await page.locator('#edVditor .vditor-ir pre.vditor-reset').click();
+  await page.waitForTimeout(300);
+  check(
+    '导出菜单：点外部（编辑区）关闭',
+    await page.evaluate(() => !document.querySelector('#exportMenu') && document.querySelector('#exportBtn').getAttribute('aria-expanded') === 'false')
+  );
+
+  // MD 导出：文件名 = 标题.md，内容 === 已保存的 Markdown 原文
+  const mdSaved = await page.evaluate(async (id) => (await (await fetch('/api/notes/' + id)).json()).content, noteId);
+  await page.click('#exportBtn');
+  await page.waitForTimeout(200);
+  const [mdDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.click('#exportMenu [data-export="md"]'),
+  ]);
+  const mdName = mdDownload.suggestedFilename();
+  const mdToast = await page.evaluate(() => (document.querySelector('#toast')?.innerText || '').replace(/\s+/g, ' '));
+  const mdBody = fs.readFileSync(await mdDownload.path(), 'utf8');
+  check('导出 MD：文件名 === 笔记标题.md', mdName === '项目复盘 · 2026.md', mdName);
+  check('导出 MD：内容 === 笔记 Markdown 原文', mdBody === mdSaved, { mdBody, mdSaved });
+  check('导出 MD：toast 提示已导出', mdToast.includes('已导出') && mdToast.includes('项目复盘 · 2026.md'), mdToast);
+  check('导出 MD：菜单已关闭', await page.evaluate(() => !document.querySelector('#exportMenu')));
+
+  // PDF 导出：复用打印管线，打印期间 document.title = 笔记标题，之后恢复
+  await page.evaluate(() => {
+    window.__printCalls = 0;
+    window.__printTitle = '';
+    window.__printDoc = '';
+    window.print = () => {
+      window.__printCalls = (window.__printCalls || 0) + 1;
+      window.__printTitle = document.title;
+      window.__printDoc = document.querySelector('#printDoc')?.textContent || '';
+    };
+  });
+  const titleBefore = await page.evaluate(() => document.title);
+  await page.click('#exportBtn');
+  await page.waitForTimeout(200);
+  await page.click('#exportMenu [data-export="pdf"]');
+  await page.waitForTimeout(600);
+  const pdfInfo = await page.evaluate(() => ({
+    calls: window.__printCalls,
+    printTitle: window.__printTitle,
+    printDoc: window.__printDoc,
+    title: document.title,
+    printDocText: document.querySelector('#printDoc')?.textContent || '',
+    toast: (document.querySelector('#toast')?.innerText || '').replace(/\s+/g, ' '),
+    menuOpen: !!document.querySelector('#exportMenu'),
+    expanded: document.querySelector('#exportBtn').getAttribute('aria-expanded'),
+  }));
+  check('导出 PDF：调用 window.print 一次', pdfInfo.calls === 1, pdfInfo);
+  check(
+    '导出 PDF：打印时 document.title === 笔记标题，打印后恢复',
+    pdfInfo.printTitle === '项目复盘 · 2026' && pdfInfo.title === titleBefore,
+    { printTitle: pdfInfo.printTitle, title: pdfInfo.title, titleBefore }
+  );
+  check(
+    '导出 PDF：#printDoc 渲染笔记内容，toast 提示「另存为 PDF」，菜单已关闭',
+    pdfInfo.printDoc.includes('正文第一段') &&
+      pdfInfo.printDocText.includes('正文第一段') &&
+      /另存为 PDF/.test(pdfInfo.toast) &&
+      !pdfInfo.menuOpen &&
+      pdfInfo.expanded === 'false',
+    pdfInfo
+  );
+
+  // 文件名清洗：标题含 : / ? 等非法字符
+  const badNoteId = await page.evaluate(async () => {
+    const r = await fetch('/api/notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dir: 'inbox', content: '# 非法: 标题/测试? 计划\n\n正文\n', tags: [] }),
+    });
+    return (await r.json()).id;
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(500);
+  await page.click(`.tree-note[data-id="${badNoteId}"]`);
+  await page.waitForTimeout(600);
+  await page.click('#exportBtn');
+  await page.waitForTimeout(200);
+  const badHead = await page.evaluate(() => (document.querySelector('#exportMenu .exp-head b')?.textContent || '').trim());
+  const [badDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.click('#exportMenu [data-export="md"]'),
+  ]);
+  const badName = badDownload.suggestedFilename();
+  check(
+    '导出 MD：文件名清洗掉 \\ / : * ? " < > | 等非法字符',
+    !/[\\/:*?"<>|]/.test(badName) && badName.endsWith('.md') && badName === badHead + '.md',
+    { badName, badHead }
+  );
+  await page.evaluate(async (id) => fetch('/api/notes/' + id, { method: 'DELETE' }), badNoteId);
+  // 把会话偏好指回原来那篇：否则启动时会去打开已删的笔记，报 404
+  await uiPut(page, { theme: 'dark', autosaveMin: 5, collapsed: {}, selected: noteId, dir: 'inbox', tag: null });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(400);
+
+  // 390px 窄屏：菜单靠右对齐且不溢出视口
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.waitForTimeout(300);
+  await page.click('#exportBtn');
+  await page.waitForTimeout(250);
+  const narrow = await page.evaluate(() => {
+    const m = document.querySelector('#exportMenu');
+    if (!m) return { missing: true };
+    const r = m.getBoundingClientRect();
+    return {
+      left: Math.round(r.left),
+      right: Math.round(r.right),
+      w: Math.round(r.width),
+      inView: r.left >= 0 && r.right <= window.innerWidth + 1 && r.top >= 0 && r.bottom <= window.innerHeight + 1,
+    };
+  });
+  check('390px 窄屏：导出菜单靠右且不超出视口', !narrow.missing && narrow.inView && narrow.right <= 390, narrow);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(300);
+
+  // 无笔记（回收站视图）时导出入口隐藏
+  await page.click('#setBtn');
+  await page.waitForTimeout(200);
+  await page.click('#setTrash');
+  await page.waitForTimeout(600);
+  check(
+    '回收站视图下导出按钮隐藏',
+    await page.evaluate(() => {
+      const b = document.querySelector('#exportBtn');
+      if (!b) return true;
+      return b.offsetParent === null;
+    })
+  );
+  await page.click('#trashBack');
+  await page.waitForTimeout(300);
 
   check('全程无控制台错误 / 4xx / 5xx', errors.length === 0, [...new Set(errors)].slice(0, 8));
 

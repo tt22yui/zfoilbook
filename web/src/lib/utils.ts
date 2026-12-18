@@ -65,6 +65,19 @@ export function titleOf(content: string): string {
   return plain || '无标题'
 }
 
+/**
+ * 把标题清洗成可用作下载文件名的形式。
+ * 去掉 Windows / Unix 都不允许的 `\ / : * ? " < > |` 与控制字符（换成空格），
+ * 合并多余空白并 trim；清洗后为空则回退「无标题」。
+ */
+export function safeFileName(name: string): string {
+  const cleaned = String(name || '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned || '无标题'
+}
+
 /** 从正文里提取 #标签（用于标签编辑器与显示） */
 export function extractInlineTags(content: string): string[] {
   const out: string[] = []
