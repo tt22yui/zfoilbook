@@ -20,17 +20,21 @@ it with `git` whenever you like, or open it directly in Obsidian or VSCode.
 - **zfook** — `zfoilbook` compressed to five letters: `z` + `f` (foil) + `ook` (book). Brand and
   code identifiers are one and the same now: `zfook` (module, image, CLI, env vars).
 
-## Features (v0.1.5)
+## Features (v0.1.6)
 
-- [x] Open and write; auto-saves every 5 minutes (1/5/10/30 configurable), and saves immediately when you leave, switch away, or press `Ctrl+S`
+- [x] Open and write; auto-saves every 5 minutes (1/5/10/30 configurable), and saves immediately when the cursor leaves the editor, you switch away, or press `Ctrl+S`
+- [x] Clickable save button showing saved / save / saving / empty states, handy for manual saving on mobile
 - [x] **The first line is the title** — no separate title field (title = first non-empty line of the body with Markdown stripped)
 - [x] Hierarchical directory tree on the left with drag-and-drop reordering and moving (notes and folders)
+- [x] Note context menu: duplicate (copy with a ` - 复制` suffix in the same folder) and delete (straight to trash)
 - [x] Empty notes are never written to disk (dropped when you switch away)
 - [x] Deleted notes go to the trash and stay recoverable for 30 days
 - [x] `#tag` parsing and filtering
 - [x] Full-text search (Ctrl/Cmd + K)
-- [x] Image button opens your photo album / file picker and inserts the chosen images directly; pasted screenshots are also saved to `attachments/`
-- [x] Dark / light themes
+- [x] Toolbar submenus: headings level 1–5, and an 8×8 table grid picker with hover preview, drag-to-select, and size presets
+- [x] Image button opens your photo album / file picker and inserts the chosen images directly (always on a new line); pasted screenshots are also saved to `attachments/`
+- [x] Dark / light / auto (follow system) themes
+- [x] Print button in the top-right corner with a print stylesheet for the current note
 - [x] One container; up and running with a single docker command
 
 ## Quick start
@@ -39,7 +43,7 @@ it with `git` whenever you like, or open it directly in Obsidian or VSCode.
 docker run -d --name zfook -p 8080:8080 \
   -v /path/to/notes:/data \
   -e TZ=Asia/Shanghai \
-  zfook:0.1.5
+  zfook:0.1.6
 ```
 
 Open http://localhost:8080 in a browser.
@@ -84,7 +88,7 @@ End-to-end acceptance: start the server pointed at a temporary data directory, t
 
 ## Status
 
-**v0.1.5 implemented**: Go backend (`server/`, SQLite FTS5 index) + Vue3 / Vditor IR frontend
+**v0.1.6 implemented**: Go backend (`server/`, SQLite FTS5 index) + Vue3 / Vditor IR frontend
 (`web/`) + multi-stage `Dockerfile` / `docker-compose.yml`.
 
 > Editor round-trips are normalized by Lute (consecutive blank lines collapsed, tables
