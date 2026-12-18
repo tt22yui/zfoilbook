@@ -172,6 +172,38 @@ async function toolbarCase(page, noteId, name, { from, to, action, again, type, 
   return { selAction, saved };
 }
 
+/** 把光标折叠放到指定顶层块的某段文本末尾（跳过 Vditor 标记 span） */
+async function caretInBlock(page, blockIndex, text) {
+  return page.evaluate(
+    ({ blockIndex, text }) => {
+      const el = document.querySelector('#edVditor .vditor-ir pre.vditor-reset');
+      el.focus();
+      const blocks = [...el.children].filter((c) =>
+        /^(P|H[1-6]|BLOCKQUOTE|UL|OL|PRE|DIV|TABLE)$/.test(c.tagName)
+      );
+      const b = blocks[blockIndex];
+      if (!b) return 'NO_BLOCK';
+      const inner = [...b.querySelectorAll('li, p, td, th')].find((x) => x.textContent.includes(text)) || b;
+      const walker = document.createTreeWalker(inner, NodeFilter.SHOW_TEXT, {
+        acceptNode(n) {
+          if (n.parentElement && n.parentElement.closest('.vditor-ir__marker')) return NodeFilter.FILTER_REJECT;
+          return n.nodeValue.includes(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        },
+      });
+      const n = walker.nextNode();
+      if (!n) return 'NO_TEXT';
+      const r = document.createRange();
+      r.setStart(n, n.nodeValue.indexOf(text) + text.length);
+      r.collapse(true);
+      const s = getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      return 'ok';
+    },
+    { blockIndex, text }
+  );
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath: EXE });
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -221,16 +253,28 @@ async function main() {
     expect: '**第一段文字**\n\n第二段文字\n',
   });
   check('加粗后仍选中原文', r && r.selAction === '第一段文字', r);
-  await toolbarCase(page, noteId, '加粗：无选中插占位并选中占位', {
-    from: 5,
-    to: 5,
+  await toolbarCase(page, noteId, '加粗：无选中→整行加粗', {
+    from: 2,
+    to: 2,
     action: 'bold',
-    type: 'X',
-    expect: '第一段文字**X**\n\n第二段文字\n',
+    expect: '**第一段文字**\n\n第二段文字\n',
+  });
+  await toolbarCase(page, noteId, '加粗：整行已粗体再点一次取消', {
+    from: 2,
+    to: 2,
+    action: 'bold',
+    again: true,
+    expect: '第一段文字\n\n第二段文字\n',
   });
   r = await toolbarCase(page, noteId, '斜体', {
     from: 0,
     to: 5,
+    action: 'italic',
+    expect: '*第一段文字*\n\n第二段文字\n',
+  });
+  await toolbarCase(page, noteId, '斜体：无选中→整行斜体', {
+    from: 2,
+    to: 2,
     action: 'italic',
     expect: '*第一段文字*\n\n第二段文字\n',
   });
@@ -239,12 +283,18 @@ async function main() {
   await toolbarCase(page, noteId, '引用', { from: 0, to: 0, action: 'quote', expect: '> 第一段文字\n\n第二段文字\n' });
   await toolbarCase(page, noteId, '无序列表', { from: 0, to: 0, action: 'ul', expect: '- 第一段文字\n\n第二段文字\n' });
   await toolbarCase(page, noteId, '有序列表', { from: 0, to: 0, action: 'ol', expect: '1. 第一段文字\n\n第二段文字\n' });
-  await toolbarCase(page, noteId, '行内代码', {
-    from: 5,
-    to: 5,
+  await toolbarCase(page, noteId, '行内代码：无选中→整行代码', {
+    from: 2,
+    to: 2,
     action: 'code',
-    type: 'X',
-    expect: '第一段文字`X`\n\n第二段文字\n',
+    expect: '`第一段文字`\n\n第二段文字\n',
+  });
+  await toolbarCase(page, noteId, '行内代码：整行已是代码再点一次取消', {
+    from: 2,
+    to: 2,
+    action: 'code',
+    again: true,
+    expect: '第一段文字\n\n第二段文字\n',
   });
   // 跨块选区 → 代码块（前后残余文字保留）
   await resetAndOpen(page, noteId, BASE_MD);
@@ -280,13 +330,38 @@ async function main() {
     type: 'example.com',
     expect: '[第一段文字](example.com)\n\n第二段文字\n',
   });
-  r = await toolbarCase(page, noteId, '链接：无选中→选文字占位', {
-    from: 5,
-    to: 5,
+  r = await toolbarCase(page, noteId, '链接：无选中→整行变链接并选 URL 占位', {
+    from: 2,
+    to: 2,
     action: 'link',
-    type: '链接',
-    expect: '第一段文字[链接](https://)\n\n第二段文字\n',
+    type: 'example.com',
+    expect: '[第一段文字](example.com)\n\n第二段文字\n',
   });
+  check('链接整行后 URL 占位仍被选中', r && r.selAction === 'https://', r);
+
+  // 无选中整行格式：标题 / 列表项 / 引用 / 表格单元格 / 已有行内格式
+  const lineFormatCase = async (name, md, blockIndex, text, action, expected, exact = true) => {
+    await resetAndOpen(page, noteId, md);
+    const pos = await caretInBlock(page, blockIndex, text);
+    await page.click(`.tb[data-md="${action}"]`);
+    await page.waitForTimeout(320);
+    const saved = await saveAndGet(page, noteId);
+    check(name, pos === 'ok' && (exact ? saved === expected : expected.test(saved)), { pos, saved, expected: String(expected) });
+  };
+  await lineFormatCase('整行加粗：标题', '# 标题一行\n', 0, '标题一行', 'bold', '# **标题一行**\n');
+  await lineFormatCase('整行加粗：列表只影响当前项', '- 列表项一\n- 列表项二\n', 0, '列表项一', 'bold', '- **列表项一**\n- 列表项二\n');
+  await lineFormatCase('整行加粗：引用内段落', '> 引用一行\n', 0, '引用一行', 'bold', '> **引用一行**\n');
+  await lineFormatCase(
+    '整行加粗：表格单元格',
+    '| A | B |\n| --- | --- |\n| c1 | c2 |\n',
+    0,
+    'c1',
+    'bold',
+    /\|\s*\*\*c1\*\*\s*\|\s*c2\s*\|/,
+    false
+  );
+  await lineFormatCase('整行加粗：行内已有粗体不产生断裂标记', '普通和**粗体**混合\n', 0, '混合', 'bold', '**普通和粗体混合**\n');
+  await lineFormatCase('整行斜体：保留行内粗体', '普通和**粗体**混合\n', 0, '混合', 'italic', '*普通和**粗体**混合*\n');
   // 图片按钮：直接唤系统文件选择器，选完即上传并插入（不再插 attachments/ 占位）
   await resetAndOpen(page, noteId, BASE_MD);
   await selectOffsets(page, 5, 5);

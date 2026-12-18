@@ -211,6 +211,230 @@ function wrapInline(vd: Vditor, marker: string, placeholder: string): void {
   selectBetweenWbrs(el)
 }
 
+/* ---------------- 无选中时按整行生效的行内格式 ---------------- */
+
+type InlineKind = 'bold' | 'italic' | 'code' | 'link'
+
+/** 光标所在的叶子元素：P / 标题 / LI / 引用内段落 / 表格单元格 */
+function caretLeaf(block: HTMLElement, node: Node): HTMLElement | null {
+  let cur: HTMLElement | null = node.nodeType === 1 ? (node as HTMLElement) : node.parentElement
+  while (cur && cur !== block) {
+    if (
+      cur.tagName === 'LI' ||
+      cur.tagName === 'TD' ||
+      cur.tagName === 'TH' ||
+      cur.tagName === 'P' ||
+      /^H[1-6]$/.test(cur.tagName)
+    ) {
+      return cur
+    }
+    cur = cur.parentElement
+  }
+  if (
+    block.tagName === 'BLOCKQUOTE' ||
+    block.tagName === 'UL' ||
+    block.tagName === 'OL' ||
+    block.tagName === 'TABLE'
+  ) {
+    return null
+  }
+  return block
+}
+
+function closestCell(block: HTMLElement, node: Node): HTMLElement | null {
+  let cur: HTMLElement | null = node.nodeType === 1 ? (node as HTMLElement) : node.parentElement
+  while (cur && cur !== block) {
+    if (cur.tagName === 'TD' || cur.tagName === 'TH') return cur
+    cur = cur.parentElement
+  }
+  return null
+}
+
+/** 叶子元素自身的可见文本（排除嵌套列表/代码块与 Vditor 标记） */
+function leafText(leaf: HTMLElement): string {
+  const clone = leaf.cloneNode(true) as HTMLElement
+  clone.querySelectorAll('ul,ol,pre,table,.vditor-ir__marker').forEach((x) => x.remove())
+  return (clone.textContent || '').replace(/\s+/g, ' ').trim()
+}
+
+/** 拆出 Markdown 行前缀（标题 / 引用 / 列表 / 任务列表标记），返回 [前缀, 正文] */
+function splitLinePrefix(line: string): [string, string] {
+  let i = (line.match(/^\s*/) || [''])[0].length
+  while (i < line.length) {
+    const m = line.slice(i).match(/^(?:#{1,6}\s+|>\s?|(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?)/)
+    if (!m) break
+    i += m[0].length
+  }
+  return [line.slice(0, i), line.slice(i)]
+}
+
+/** 只在行内代码之外做替换，避免破坏 `...` 里的内容 */
+function outsideCode(s: string, fn: (chunk: string) => string): string {
+  const re = /(`+)([\s\S]*?)\1/g
+  let out = ''
+  let last = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(s))) {
+    out += fn(s.slice(last, m.index)) + m[0]
+    last = m.index + m[0].length
+  }
+  return out + fn(s.slice(last))
+}
+
+/** 粗略去掉行内 Markdown 标记，用于匹配 Markdown 行与 DOM 可见文本 */
+function mdPlain(s: string): string {
+  return s
+    .replace(/\*\*|\*|`|~~|\[|\]\([^)]*\)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** 在块的 Markdown 行里找到光标所在的那一行 */
+function locateLine(block: HTMLElement, leaf: HTMLElement, lines: string[]): number | null {
+  if (leaf === block) return 0
+  const tag = block.tagName
+  if (tag === 'UL' || tag === 'OL') {
+    const lis = Array.from(block.children).filter((c) => c.tagName === 'LI')
+    const i = lis.indexOf(leaf)
+    // 简单列表：LI 顺序与 Markdown 行一一对应
+    if (i >= 0 && lines.length === lis.length) return i
+  }
+  if (tag === 'BLOCKQUOTE') {
+    const kids = Array.from(block.children).filter(
+      (c) => c.tagName === 'P' || /^H[1-6]$/.test(c.tagName)
+    )
+    const i = kids.indexOf(leaf)
+    if (i >= 0) {
+      const nonEmpty = lines
+        .map((l, k) => [l, k] as const)
+        .filter(([l]) => splitLinePrefix(l)[1].trim() !== '')
+      if (nonEmpty[i]) return nonEmpty[i][1]
+    }
+  }
+  const wanted = leafText(leaf)
+  if (!wanted) return null
+  for (let k = 0; k < lines.length; k++) {
+    if (mdPlain(splitLinePrefix(lines[k])[1]) === wanted) return k
+  }
+  return null
+}
+
+/** 整行加粗：已是整行粗体则取消；否则去掉行内已有粗体标记后整行包裹 */
+function wrapBoldMd(content: string): string {
+  const c = content.trim()
+  if (c.length > 4 && c.startsWith('**') && c.endsWith('**')) {
+    const inner = c.slice(2, -2)
+    if (!inner.includes('**')) return inner.trim()
+  }
+  const body = outsideCode(content, (chunk) => chunk.replace(/\*\*/g, '')).trim()
+  return '**' + (body || c) + '**'
+}
+
+/** 整行斜体：已是整行斜体则取消；否则去掉行内已有单星号斜体后包裹（粗体保留） */
+function wrapItalicMd(content: string): string {
+  const c = content.trim()
+  if (c.startsWith('***') && c.endsWith('***') && c.length > 6) {
+    return '**' + c.slice(3, -3).trim() + '**'
+  }
+  if (c.length > 2 && c.startsWith('*') && c.endsWith('*') && !c.startsWith('**') && !c.endsWith('**')) {
+    const inner = c.slice(1, -1)
+    if (!inner.replace(/\*\*/g, '').includes('*')) return inner.trim()
+  }
+  const body = outsideCode(content, (chunk) =>
+    chunk.replace(/(?<!\*)\*(?!\*)([^*\n]+?)(?<!\*)\*(?!\*)/g, '$1')
+  ).trim()
+  return '*' + (body || c) + '*'
+}
+
+/** 整行行内代码：已是单个行内代码则取消；否则用比内容里最长反引号串更长的围栏包住 */
+function wrapCodeMd(content: string): string {
+  const c = content.trim()
+  const simple = c.match(/^`([^`]+)`$/)
+  if (simple) return simple[1]
+  const runs = c.match(/`+/g) || []
+  const fence = '`'.repeat(Math.max(0, ...runs.map((r) => r.length)) + 1)
+  const pad = c.startsWith('`') || c.endsWith('`') || c.startsWith(' ') || c.endsWith(' ') ? ' ' : ''
+  return fence + pad + c + pad + fence
+}
+
+/** 整行链接：已有链接先剥成文字避免嵌套，再包成 [整行](https://) */
+function wrapLinkMd(content: string): string {
+  const c = content.trim()
+  const plain = c.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+  return '[' + plain + '](https://)'
+}
+
+/**
+ * 无选中（光标折叠）时把行内格式作用到光标所在整行。
+ * 返回 false 表示当前行不可格式化（空行 / 代码块等），由调用方退回原来的占位插入。
+ */
+function formatInlineLine(vd: Vditor, kind: InlineKind): boolean {
+  const el = editorEl(vd)
+  const r = currentRange(el)
+  if (!r || !r.collapsed) return false
+  const block = topBlock(el, r.startContainer)
+  if (!block) return false
+  const tag = block.tagName
+  if (tag === 'PRE' || tag === 'HR') return false
+
+  const apply = (s: string): string => {
+    switch (kind) {
+      case 'bold':
+        return wrapBoldMd(s)
+      case 'italic':
+        return wrapItalicMd(s)
+      case 'code':
+        return wrapCodeMd(s)
+      case 'link':
+        return wrapLinkMd(s)
+    }
+  }
+
+  const mdLines = blockMd(vd, block).split('\n')
+  let lineIdx = -1
+  let newLine = ''
+
+  if (tag === 'TABLE') {
+    const cell = closestCell(block, r.startContainer)
+    if (!cell || !cell.parentElement) return false
+    const row = cell.parentElement
+    const rows = Array.from(block.querySelectorAll('tr'))
+    const rIdx = rows.indexOf(row as HTMLTableRowElement)
+    const theadRows = block.querySelectorAll('thead tr').length
+    const inHead = row.parentElement?.tagName === 'THEAD'
+    const idx = inHead ? Math.max(0, rIdx) : 2 + (rIdx - theadRows)
+    const cIdx = Array.from(row.children).indexOf(cell)
+    if (idx < 0 || idx >= mdLines.length) return false
+    const parts = mdLines[idx].split('|')
+    const pi = cIdx + 1
+    if (pi <= 0 || pi >= parts.length - 1) return false
+    const content = parts[pi].trim()
+    if (!content) return false
+    parts[pi] = ' ' + apply(content) + WBR + ' '
+    lineIdx = idx
+    newLine = parts.join('|')
+  } else {
+    const leaf = caretLeaf(block, r.startContainer)
+    if (!leaf) return false
+    const idx = locateLine(block, leaf, mdLines)
+    if (idx == null) return false
+    const [prefix, content] = splitLinePrefix(mdLines[idx])
+    if (!content.trim()) return false
+    lineIdx = idx
+    newLine = prefix + apply(content) + WBR
+  }
+
+  mdLines[lineIdx] = newLine
+  replaceBlocks(vd, [block], mdLines.join('\n'), false)
+  if (kind === 'link') {
+    const s = window.getSelection()
+    const live = s && s.rangeCount > 0 ? s.getRangeAt(0) : null
+    const curBlock = live ? topBlock(el, live.startContainer) : null
+    if (live && curBlock) selectMarker(curBlock, live, '.vditor-ir__marker--link', 'https://')
+  }
+  return true
+}
+
 function togglePrefix(kind: 'quote' | 'ul' | 'ol', md: string): string {
   const lines = md.split('\n')
   if (kind === 'quote') {
@@ -337,6 +561,14 @@ export function runAction(vd: Vditor, kind: MdAction, arg?: TableSize): void {
   const el = editorEl(vd)
   const r = currentRange(el)
   if (!r) return
+
+  // 没选中文本时，行内格式（加粗/斜体/代码/链接）对光标所在的整行生效；
+  // 空行等无法整行格式化的场景由 formatInlineLine 返回 false，退回原来的占位插入
+  if (r.collapsed && (kind === 'bold' || kind === 'italic' || kind === 'code' || kind === 'link')) {
+    const block = topBlock(el, r.startContainer)
+    if (block && (block.tagName === 'PRE' || block.tagName === 'HR')) return
+    if (formatInlineLine(vd, kind)) return
+  }
 
   switch (kind) {
     case 'bold':
