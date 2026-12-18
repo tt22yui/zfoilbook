@@ -39,46 +39,38 @@ it with `git` whenever you like, or open it directly in Obsidian or VSCode.
 
 ## UI map
 
+![UI map: annotated main screen](docs/screenshots/ui-map.png)
+
 On desktop the screen does two things: folders on the left, writing on the right; everything else lives in overlays.
 
-```text
-+--- Sidebar Rail ---------------------+  +--- Main area ----------------------------------------+
-| zfook                     [Settings] |  | [=] inbox [B I H ...] [Saved] + Print Preview Delete |
-| [ Filter notes... ]                  |  | ---------------------------------------------------- |
-| [ + New note                     N ] |  | [ inbox ] / created 2026-12-18 13:45 / 128 words     |
-| Folders        [Collapse] [+ Folder] |  | [#work x] [#ideas x] [Add tag...]                    |
-| v inbox                         3  + |  |                                                      |
-|     My first note             2h ago |  | ---------------------------------------------------- |
-|     Weekly report          yesterday |  | First line is the title  (Vditor IR live render)     |
-| > Projects                      5  + |  |                                                      |
-|     Reading notes             3d ago |  | Body text: headings / lists / tables / images ...    |
-| ------------------------------------ |  |                                                      |
-| Tags   #work 3    #ideas 1           |  | Ctrl+E toggles read-only preview (tags clickable)    |
-|                                      |  | ---------------------------------------------------- |
-|                                      |  | Ctrl+K search   Ctrl+E preview   Ctrl+S save now     |
-+--------------------------------------+  +------------------------------------------------------+
-```
+- **1 Sidebar top**: brand + settings entry (`Ctrl/Cmd + ,` also opens settings).
+- **2 Filter notes**: filters the tree by title and body as you type.
+- **3 New note**: created in the selected folder (shortcut `N`).
+- **4 Folder tree**: nested folders collapse, drag to reorder or move across folders; right-click a note to duplicate or delete.
+- **5 Tag cloud**: `#tags` are parsed automatically; click to filter, click again to clear.
+- **6 Topbar**: `[=]` sidebar toggle · breadcrumb · Markdown toolbar (bold, italic, heading 1–5, quote, unordered/ordered list, code, link, image, table) · save button (Saved / Save / Saving… / Empty) · new, print, preview/edit, move to trash; in the trash view it becomes "Back to notes".
+- **7 Meta**: folder (click to open "Move to"), created time, word count.
+- **8 Tag editor**: add or remove tags for the current note.
+- **9 Editor**: Vditor IR live render, `Ctrl+E` toggles read-only preview.
+- **10 Hint bar**: common shortcuts.
 
-- **Sidebar Rail** (300px on desktop; collapses into a left drawer at ≤880px, opened by `[=]` in the top bar): brand + settings / note filter / new note / nested folder tree (collapsible, drag to reorder or move across folders, right-click a note to duplicate or delete) / tag cloud.
-- **Topbar**: `[=]` sidebar toggle · breadcrumb (current folder, or "Trash" in the trash view) · Markdown toolbar (bold, italic, heading levels 1–5, quote, unordered/ordered list, code, link, image, table) / save button (Saved / Save / Saving… / Empty) · new, print, preview/edit, move to trash; in the trash view it becomes "Back to notes".
-- **Editor**: folder picker (opens "Move to") · created time · word count · tag editor · body (Vditor IR live render ⇄ read-only preview).
-- **Empty state**: prompts you to pick a note or create one (`N` new, `Ctrl+K` search).
-- **Trash view**: takes over the main area, lists notes deleted within 30 days, restore or delete permanently.
+At ≤880px the sidebar collapses into a left drawer opened by `[=]`:
+
+| Main screen (clean) | Mobile editor | Mobile sidebar drawer |
+| --- | --- | --- |
+| <img src="docs/screenshots/main.png" width="440"> | <img src="docs/screenshots/mobile.png" width="170"> | <img src="docs/screenshots/mobile-rail.png" width="170"> |
 
 Overlays and popups:
 
-| Overlay | Opened by | Contents |
-| --- | --- | --- |
-| Search & command palette | `Ctrl/Cmd + K` | Full-text search (up to 6 hits), matching tags, create-from-query; with an empty query: 5 recent notes + new note / new folder / open trash / open settings / toggle theme |
-| Settings | ⚙ in sidebar or `Ctrl/Cmd + ,` | Theme (auto / dark / light), autosave interval (1 / 5 / 10 / 30 min), trash entry with count, About & shortcuts |
-| Heading menu | Toolbar `H` | Heading levels 1–5, paragraph |
-| Table size menu | Toolbar table button | 8×8 grid (hover preview, press-and-drag) + presets 2×2 / 3×3 / 4×4 / 6×4 |
-| Move to folder | Folder button at the top of the editor | All folders (current one marked) + new folder… |
-| Note context menu | Right-click a note in the tree | Duplicate (creates a ` - 复制` copy in the same folder), Delete (goes straight to trash) |
-| About & shortcuts | Settings → About & shortcuts | Version, feature notes, data locations, shortcut table |
-| Confirm dialog | "Delete permanently" in trash | Second confirmation before removing from disk |
-| Toast | Results of actions | Auto-dismisses; deleting a note also offers "Undo" |
-| Print view | Print button in the top bar | Renders only the current note with a white print stylesheet |
+| Screenshot | Overlay · opened by · contents |
+| --- | --- |
+| <img src="docs/screenshots/palette.png" width="440"> | **Search & command palette** · `Ctrl/Cmd + K`<br>Full-text search (up to 6 hits), matching tags, create-from-query; with an empty query: 5 recent notes + new note / new folder / open trash / open settings / toggle theme |
+| <img src="docs/screenshots/settings.png" width="440"> | **Settings** · ⚙ in sidebar or `Ctrl/Cmd + ,`<br>Theme (auto / dark / light), autosave interval (1 / 5 / 10 / 30 min), trash entry with count, About & shortcuts |
+| <img src="docs/screenshots/table-menu.png" width="440"> | **Table size menu** · toolbar table button<br>8×8 grid (hover preview, press-and-drag) + presets 2×2 / 3×3 / 4×4 / 6×4 |
+| <img src="docs/screenshots/context-menu.png" width="440"> | **Note context menu** · right-click a note in the tree<br>Duplicate (creates a ` - 复制` copy in the same folder), Delete (goes straight to trash, toast offers Undo) |
+| <img src="docs/screenshots/trash.png" width="440"> | **Trash view** · Settings → Trash<br>Takes over the main area; notes can be restored within 30 days or deleted permanently (with a second confirmation) |
+
+Other overlays: heading menu (toolbar `H`, levels 1–5 and paragraph), move-to-folder (folder button at top of editor, includes new folder…), About & shortcuts (Settings → About & shortcuts), confirm dialog, toast, print view (print button, renders only the current note).
 
 ## Quick start
 
